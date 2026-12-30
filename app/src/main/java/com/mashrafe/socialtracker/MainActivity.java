@@ -1793,6 +1793,61 @@ public class MainActivity extends Activity {
         if(formStatusTv!=null) formStatusTv.setText(s);
     }
 
+    /** Ready-made first part of the link for each platform (v1.6):
+     *  the link box opens with this already typed, so the user only
+     *  writes the username after it. Pasting a full link still works. */
+    String platformLinkPrefix(String platform){
+        switch(platform==null?"":platform){
+            case "Telegram": return "https://t.me/";
+            case "X": return "https://x.com/";
+            case "YouTube": return "https://www.youtube.com/@";
+            case "Facebook": return "https://www.facebook.com/";
+            case "Instagram": return "https://www.instagram.com/";
+            case "TikTok": return "https://www.tiktok.com/@";
+            default: return "https://";
+        }
+    }
+    /** True when the box holds only a platform prefix (no username
+     *  yet) — nothing to fetch or save from that alone. */
+    boolean isOnlyLinkPrefix(String raw){
+        if(raw==null) return true;
+        String v=raw.trim();
+        if(v.isEmpty()) return true;
+        for(String p:Db.PLATFORMS)
+            if(v.equalsIgnoreCase(platformLinkPrefix(p))) return true;
+        return v.equalsIgnoreCase("https://www.youtube.com/")
+            ||v.equalsIgnoreCase("https://www.tiktok.com/")
+            ||v.equalsIgnoreCase("https://youtube.com/@")
+            ||v.equalsIgnoreCase("https://tiktok.com/@");
+    }
+    /** Username hiding inside a typed/pasted link (or bare username). */
+    String usernameFromLinkText(String raw){
+        if(raw==null||isOnlyLinkPrefix(raw)) return "";
+        String v=raw.trim();
+        Fetcher.LinkInfo li=Fetcher.parseLink(v);
+        String u=li.username==null?"":li.username.trim();
+        if(u.startsWith("http://")||u.startsWith("https://")) return "";
+        if(u.startsWith("@")) u=u.substring(1);
+        return u;
+    }
+    /** Same username, new platform prefix — used when the user taps
+     *  another platform, so only the first part of the link changes. */
+    String linkForPlatform(String platform,String raw){
+        String prefix=platformLinkPrefix(platform);
+        String user=usernameFromLinkText(raw);
+        if(user.isEmpty()) return prefix;
+        if("Other".equals(platform)){
+            String v=raw==null?"":raw.trim();
+            return v.contains("://")?v:prefix;
+        }
+        if("YouTube".equals(platform)&&user.contains("/"))
+            return "https://www.youtube.com/"+user;
+        if("Facebook".equals(platform)&&user.matches("\\d+"))
+            return prefix+"profile.php?id="+user;
+        return prefix+user;
+    }
+    boolean formLinkNeedsAutofill=false;
+
     /**
      * Link autofill: pasting a channel/profile link fills platform,
      * username and name (public page title, else a guess from the
@@ -1800,12 +1855,30 @@ public class MainActivity extends Activity {
      */
     void autofillFromLink(boolean force){
         if(formLinkIn==null||formNameIn==null||formUserIn==null) return;
-        String raw=formLinkIn.getText().toString().trim();
-        if(raw.isEmpty()) return;
-        if(!force&&raw.equals(lastAutoLink)) return;
-        Fetcher.LinkInfo li=Fetcher.parseLink(raw);
+        String rawInput=formLinkIn.getText().toString().trim();
+        if(rawInput.isEmpty()) return;
+        if(isOnlyLinkPrefix(rawInput)){
+            formStatus(t("শেষে শুধু Username লিখুন — নাম, ছবি ও Count "
+                    +"নিজে নিজে আসবে।",
+                "Just type the username at the end — name, picture "
+                    +"and count will fill in."));
+            return;
+        }
+        if(!force&&rawInput.equals(lastAutoLink)) return;
+        // A bare username typed over the prefix still works: put the
+        // selected platform's prefix back in front of it.
+        String raw=rawInput;
+        Fetcher.LinkInfo parsed=Fetcher.parseLink(raw);
+        if(!parsed.isLink&&!"Other".equals(formPlatform)
+                &&!raw.contains("/")
+                &&!raw.toLowerCase(Locale.US).startsWith("www.")){
+            String user=raw.startsWith("@")?raw.substring(1):raw;
+            raw=platformLinkPrefix(formPlatform)+user;
+            parsed=Fetcher.parseLink(raw);
+        }
+        final Fetcher.LinkInfo li=parsed;
         if(!li.isLink&&!force) return;
-        lastAutoLink=raw;
+        lastAutoLink=rawInput;
         formFetchedCount=-1; formCountApprox=false;
         if(li.isLink){
             formPlatform=li.platform;
@@ -1829,7 +1902,7 @@ public class MainActivity extends Activity {
         }
         formStatus(t("🔎 Link থেকে নাম, ছবি ও Count আনা হচ্ছে…",
             "🔎 Fetching name, picture and count from the link…"));
-        final String linkAtStart=raw;
+        final String linkAtStart=rawInput;
         final boolean canReplaceName=nameReplaceable;
         new Thread(()->{
             Fetcher.fetchLinkInfo(li);
@@ -1897,34 +1970,40 @@ public class MainActivity extends Activity {
         // 1) link first — paste and everything else fills itself
         c.addView(tv(t("🔗 Channel / Profile Link","🔗 Channel / Profile Link"),
             14,pal.gold,true));
-        c.addView(tv(t("Link Paste করলেই Platform, নাম, Profile ছবি, "
-                +"Username ও Count নিজে নিজে বসে যাবে। তারপর শুধু Save করুন।",
-                "Paste a link and platform, name, profile picture, "
-                +"username and count fill in automatically. Then just save."),
+        c.addView(tv(t("Link-এর প্রথম অংশ বসানোই আছে — শেষে শুধু "
+                +"Username লিখুন, Platform, নাম, Profile ছবি ও Count "
+                +"নিজে নিজে বসে যাবে। পুরো Link Paste করলেও হবে। "
+                +"তারপর শুধু Save করুন।",
+                "The first part of the link is already filled in — "
+                +"just type the username at the end and platform, name, "
+                +"profile picture and count fill in automatically. "
+                +"Pasting a full link also works. Then just save."),
             12,pal.muted,false));
-        c.addView(tv(t("যেমন: https://t.me/username  •  "
-                +"https://www.youtube.com/@username  •  "
-                +"https://x.com/username",
-                "Example: https://t.me/username  •  "
-                +"https://www.youtube.com/@username  •  "
-                +"https://x.com/username"),
+        String linkPrefix=platformLinkPrefix(formPlatform);
+        c.addView(tv(t("যেমন: ","Example: ")
+                +("Other".equals(formPlatform)
+                    ?"https://example.com/username"
+                    :linkPrefix+"username"),
             11,pal.muted,false));
         String existingLink="";
         if(existing!=null){
             String u=existing.username==null?"":existing.username.trim();
-            existingLink=u.startsWith("http")?u:"";
+            existingLink=u.startsWith("http")?u
+                :linkForPlatform(existing.platform,u);
         }
-        formLinkIn=input(t("Link Paste করুন — যেমন https://t.me/username",
-                "Paste link — e.g. https://t.me/username"),
-            draftVal("link",existingLink),
+        formLinkIn=input(("Other".equals(formPlatform)
+                ?"https://example.com/username":linkPrefix+"username"),
+            draftVal("link",existing==null?linkPrefix:existingLink),
             InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         formLinkIn.setId(9000); c.addView(formLinkIn);
+        // cursor right after the prefix, ready for the username
+        formLinkIn.setSelection(formLinkIn.getText().length());
         LinearLayout linkRow=row();
         Button fetchBtn=ghostBtn(t("✨ Link থেকে তথ্য আনুন",
             "✨ Fill from link"));
         fetchBtn.setOnClickListener(v->{
-            if(formLinkIn.getText().toString().trim().isEmpty())
-                toast(t("আগে Link Paste করুন","Paste a link first"));
+            if(isOnlyLinkPrefix(formLinkIn.getText().toString()))
+                toast(t("শেষে Username লিখুন","Type the username at the end"));
             else autofillFromLink(true);
         });
         linkRow.addView(fetchBtn,lpW(1f));
@@ -1957,8 +2036,12 @@ public class MainActivity extends Activity {
             }
         }else formImageUrl=draftVal("imageUrl","");
         previewRow.addView(formPreviewIv);
-        formStatusTv=tv(t("Link দিলে এখানে Profile ছবি দেখা যাবে।",
-                "The profile picture will appear here."),
+        formStatusTv=tv(isOnlyLinkPrefix(formLinkIn.getText().toString())
+                ?t("শেষে শুধু Username লিখুন — এখানে Profile ছবি দেখা যাবে।",
+                   "Just type the username at the end — the profile "
+                       +"picture will appear here.")
+                :t("Link দিলে এখানে Profile ছবি দেখা যাবে।",
+                   "The profile picture will appear here."),
             12,pal.green,false);
         formStatusTv.setPadding(dp(12),0,0,0);
         previewRow.addView(formStatusTv,lpW(1f));
@@ -1970,8 +2053,10 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable s){
                 ui.removeCallbacks(formAutofillRun);
                 String v=s.toString().trim();
-                if(v.length()>=8&&(v.contains("://")||v.contains(".")
-                        &&v.contains("/")))
+                // prefix alone: wait for the username after it
+                if(isOnlyLinkPrefix(v)) return;
+                if(v.length()>=3&&(v.contains("://")
+                        ||v.contains("/")||!v.contains(" ")))
                     ui.postDelayed(formAutofillRun,650);
             }
         });
@@ -2000,9 +2085,17 @@ public class MainActivity extends Activity {
                 cell.setLayoutParams(cp);
                 cell.setClickable(true);
                 cell.setOnClickListener(v->{
+                    // keep the typed username, swap only the prefix
+                    if(formLinkIn!=null)
+                        formLinkIn.setText(linkForPlatform(p,
+                            formLinkIn.getText().toString()));
                     saveFormDraft();
                     formPlatform=p;
                     formFetchedCount=-1; formCountApprox=false;
+                    lastAutoLink="";
+                    formLinkNeedsAutofill=formLinkIn!=null
+                        &&!isOnlyLinkPrefix(
+                            formLinkIn.getText().toString());
                     rebuild();
                 });
                 formPlatformCells.put(p,cell);
@@ -2122,18 +2215,18 @@ public class MainActivity extends Activity {
         final EditText fInit=initIn;
         save.setOnClickListener(v->{
             // fast tap before autofill ran: parse the link right now
+            // (a bare prefix with no username counts as no link)
             String link=formLinkIn.getText().toString().trim();
+            if(isOnlyLinkPrefix(link)) link="";
             if(!link.isEmpty()&&!link.equals(lastAutoLink)){
                 Fetcher.LinkInfo li=Fetcher.parseLink(link);
-                if(li.isLink){
-                    formPlatform=li.platform;
-                    if(!li.username.isEmpty()
-                            &&userIn.getText().toString().trim().isEmpty())
-                        userIn.setText(li.username);
-                    if(nameIn.getText().toString().trim().isEmpty()
-                            &&!li.nameGuess.isEmpty())
-                        nameIn.setText(li.nameGuess);
-                }
+                if(li.isLink) formPlatform=li.platform;
+                if(!li.username.isEmpty()
+                        &&userIn.getText().toString().trim().isEmpty())
+                    userIn.setText(li.username);
+                if(nameIn.getText().toString().trim().isEmpty()
+                        &&!li.nameGuess.isEmpty())
+                    nameIn.setText(li.nameGuess);
             }
             String name=nameIn.getText().toString().trim();
             String username=userIn.getText().toString().trim();
@@ -2142,8 +2235,8 @@ public class MainActivity extends Activity {
                 if(name.isEmpty()) name=username;
             }
             if(name.isEmpty()){
-                toast(t("Link Paste করুন অথবা নাম দিন",
-                    "Paste a link or enter a name")); return;
+                toast(t("Link-এর শেষে Username লিখুন অথবা নাম দিন",
+                    "Type the username after the link prefix, or enter a name")); return;
             }
             // validate numbers instead of silently saving 0
             long goalVal=0;
@@ -2233,11 +2326,16 @@ public class MainActivity extends Activity {
         });
         c.addView(save);
         content.addView(c);
-        // link already in the field (draft/edit): fill once
+        // link already in the field (draft, or just switched
+        // platform): fill once — never for a bare prefix
         String startLink=formLinkIn.getText().toString().trim();
-        if(!startLink.isEmpty()&&existing==null
-                &&formNameIn.getText().toString().trim().isEmpty())
+        if(!isOnlyLinkPrefix(startLink)
+                &&(formLinkNeedsAutofill
+                    ||(existing==null
+                        &&formNameIn.getText().toString().trim().isEmpty()))){
+            formLinkNeedsAutofill=false;
             ui.postDelayed(formAutofillRun,400);
+        }
     }
     String usernameHint(String platform){
         switch(platform){
@@ -2272,6 +2370,7 @@ public class MainActivity extends Activity {
         formDraft.clear();
         lastAutoLink=""; lastAutoName=""; lastAutoUser="";
         formImageUrl=""; formFetchedCount=-1; formCountApprox=false;
+        formLinkNeedsAutofill=false;
     }
     /** Strict count input: Bangla digits, commas, 12.3K/1.2M.
      *  -1 = invalid (never silently 0). */
@@ -3221,9 +3320,10 @@ public class MainActivity extends Activity {
             {"🏠",t("Platform Tab","Platform Tabs"),
              t("Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — প্রতিটি Platform-এর মোট ও আজ/৭ দিন/৩০ দিনের পরিবর্তন।",
                "Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — totals and today/7-day/30-day change per platform.")},
-            {"🔗",t("Link Paste = Auto Fill","Paste Link = Auto Fill"),
-             t("Channel/Profile Link Paste করলেই আসল নাম, Profile ছবি, Platform, Username ও Count নিজে নিজে বসে যাবে — তারপর শুধু Save। Telegram, X, YouTube, Facebook, Instagram, TikTok ও অন্য Link-এ কাজ করে (Login-বন্ধ Page-এ নাম/Count হাতে বসাতে হতে পারে)।",
-               "Paste a channel/profile link and platform, username and name (from the public page title) fill in automatically — then just save. Works for Telegram, X, YouTube, Facebook, Instagram, TikTok and other links.")},
+            {"🔗",t("Link-এর প্রথম অংশ তৈরি, শুধু Username লিখুন",
+                   "Link Prefix Ready — Just Type the Username"),
+             t("Account যোগ করার সময় Link-এর ঘরে Platform অনুযায়ী প্রথম অংশ বসানোই থাকে (যেমন https://t.me/ , https://x.com/ , https://www.youtube.com/@) — শেষে শুধু Username লিখলেই আসল নাম, Profile ছবি, Platform ও Count নিজে নিজে বসে যাবে, তারপর শুধু Save। পুরো Link Paste করলেও হবে। Platform বদলালে Username থেকে যাবে, শুধু প্রথম অংশ বদলাবে। Telegram, X, YouTube, Facebook, Instagram, TikTok ও অন্য Link-এ কাজ করে (Login-বন্ধ Page-এ নাম/Count হাতে বসাতে হতে পারে)।",
+               "When adding an account, the link box already holds the platform prefix (e.g. https://t.me/ , https://x.com/ , https://www.youtube.com/@) — just type the username at the end and name, profile picture, platform and count fill in automatically, then save. Pasting a full link also works, and switching platform keeps your username and swaps only the prefix.")},
             {"👤💼",t("Personal ও Business","Personal & Business"),
              t("প্রতিটি Account Personal বা Business; Home-এ আলাদা মোট ও Grand Total।",
                "Every account is Personal or Business; separate totals plus grand total on Home.")},

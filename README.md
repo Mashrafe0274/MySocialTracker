@@ -4,7 +4,7 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 1.5 (versionCode 6)
+- **Version:** 1.6 (versionCode 7)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
@@ -27,9 +27,12 @@ Track করার Android App।
   TikTok / Other): প্রতিটির মোট, আজ / ৭ দিন / ৩০ দিনের পরিবর্তন
 - Personal ও Business Category, আলাদা মোট + Grand Total
 - Unlimited Account যোগ/Edit/Delete (Undo সহ), Platform Logo Canvas-এ আঁকা
-- **Link Autofill:** Channel/Profile Link Paste করলেই Platform, Username ও
-  নাম (Public Page Title থেকে, না পেলে Username থেকে অনুমান) নিজে নিজে
-  বসে যায় — Telegram/X/YouTube/Facebook/Instagram/TikTok/Other; তারপর Save
+- **v1.6 Link Prefix:** Account যোগ/Edit-এর Link ঘরে Platform অনুযায়ী
+  প্রথম অংশ বসানোই থাকে (`https://t.me/`, `https://x.com/`,
+  `https://www.youtube.com/@`, `https://www.facebook.com/`,
+  `https://www.instagram.com/`, `https://www.tiktok.com/@`) — শেষে শুধু
+  Username লিখলেই নাম, Profile ছবি ও Count Auto আসে; Platform বদলালে
+  Username থেকে যায়, শুধু Prefix বদলায়; পুরো Link Paste-ও কাজ করে
 - **Auto Fetch:** Telegram (`t.me/s/<username>`) ও YouTube Public Page থেকে
   Login/API Key ছাড়াই Count; X/Facebook/Instagram/TikTok-এ চেষ্টা হয়,
   Login/API লাগলে সৎভাবে জানিয়ে Manual Entry-তে পাঠায় — ভুয়া সংখ্যা নয়।
