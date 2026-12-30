@@ -418,7 +418,7 @@ public class Fetcher {
                 break;
             try{
                 String json=getCapped(url,400_000,null,
-                    "MySocialTracker/1.7 (Android)");
+                    "MySocialTracker/1.8 (Android)");
                 if(json==null||json.trim().isEmpty()) continue;
                 long followers=jsonLong(json,"followers");
                 if(followers<0) followers=jsonLong(json,"followers_count");

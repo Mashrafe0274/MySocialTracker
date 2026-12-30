@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.7 — manual + public auto-fetch follower tracking
+ * My Social Tracker v1.8 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -170,30 +170,50 @@ public class MainActivity extends Activity {
         }
         Prefs.ensureChannels(this);
         Prefs.scheduleAll(this);
-        if(Build.VERSION.SDK_INT>=33&&!Prefs.canNotify(this)
-                &&!Prefs.sp(this).getBoolean("notif_asked",false)){
-            Prefs.sp(this).edit().putBoolean("notif_asked",true).apply();
-            requestPermissions(new String[]{
-                android.Manifest.permission.POST_NOTIFICATIONS},501);
-        }
+        // Existing flow first (first-install Welcome Intro, else
+        // Password Lock if set, else Home) — built underneath, then
+        // the Welcome splash covers it on every app open. Nothing
+        // (permission dialog, widget action, update popup) may pop
+        // over the splash: those wait in afterSplashAction.
         rebuild();
-        handleIntent(getIntent());
         repairAccountsOnce();
-        // Pending update popup (once per version per dismissal).
-        String pending=UpdateChecker.pendingVersion(this);
-        if(screen!=8&&screen!=6&&!pending.isEmpty()&&!pending.equals(
-                Prefs.sp(this).getString("dismissed_version","")))
-            ui.postDelayed(()->showUpdatePopup(),800);
-        else if(Prefs.autoUpdate(this)){
-            long last=Prefs.sp(this).getLong("last_update_check",0);
-            if(System.currentTimeMillis()-last>15*60000L)
-                UpdateChecker.check(this,false,(status,msg)->{
-                    if("update".equals(status)) ui.post(this::showUpdatePopup);
-                });
-        }
+        final Intent openIntent=getIntent();
+        afterSplashAction=()->{
+            if(Build.VERSION.SDK_INT>=33&&!Prefs.canNotify(this)
+                    &&!Prefs.sp(this).getBoolean("notif_asked",false)){
+                Prefs.sp(this).edit().putBoolean("notif_asked",true).apply();
+                requestPermissions(new String[]{
+                    android.Manifest.permission.POST_NOTIFICATIONS},501);
+            }
+            handleIntent(openIntent);
+            // Pending update popup (once per version per dismissal).
+            String pending=UpdateChecker.pendingVersion(this);
+            if(screen!=8&&screen!=6&&!pending.isEmpty()&&!pending.equals(
+                    Prefs.sp(this).getString("dismissed_version","")))
+                ui.postDelayed(()->showUpdatePopup(),800);
+            else if(Prefs.autoUpdate(this)){
+                long last=Prefs.sp(this).getLong("last_update_check",0);
+                if(System.currentTimeMillis()-last>15*60000L)
+                    UpdateChecker.check(this,false,(status,msg)->{
+                        if("update".equals(status))
+                            ui.post(this::showUpdatePopup);
+                    });
+            }
+        };
+        showSplash();
     }
     @Override protected void onNewIntent(Intent i){
-        super.onNewIntent(i); setIntent(i); rebuild(); handleIntent(i);
+        super.onNewIntent(i); setIntent(i); rebuild();
+        if(splashShowing) runAfterSplash(()->handleIntent(i));
+        else handleIntent(i);
+    }
+    @Override protected void onDestroy(){
+        if(splashAnim!=null){
+            splashAnim.removeAllListeners(); splashAnim.cancel();
+            splashAnim=null;
+        }
+        splashShowing=false; splashOverlay=null;
+        super.onDestroy();
     }
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
@@ -279,7 +299,8 @@ public class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed(){
-        if(screen==SCR_LOCK) super.onBackPressed(); // exit, stay locked
+        if(splashShowing) finishSplash(); // skip into lock/welcome/app
+        else if(screen==SCR_LOCK) super.onBackPressed(); // exit, stay locked
         else if(screen==SCR_LOCK_SETUP&&lockSetupMode==0)
             afterLockSetupDone(); // back = No lock
         else if(screen==SCR_LOCK_SETUP||screen==SCR_PROFILE_EDIT){
@@ -453,7 +474,18 @@ public class MainActivity extends Activity {
     // ---------- shell ----------
     void rebuild(){
         loadPal(); loadData();
-        root=new FrameLayout(this);
+        // Persistent host: replacing the whole content view flashed
+        // the dark window background; the splash overlay (if any)
+        // must also survive rebuilds underneath it.
+        if(root==null){
+            root=new FrameLayout(this);
+            setContentView(root);
+        }else{
+            for(int i=root.getChildCount()-1;i>=0;i--){
+                View ch=root.getChildAt(i);
+                if(ch!=splashOverlay) root.removeViewAt(i);
+            }
+        }
         root.setBackgroundColor(pal.bg);
         LinearLayout shell=col();
         boolean bare=screen==SCR_WELCOME||screen==SCR_LOCK
@@ -510,8 +542,17 @@ public class MainActivity extends Activity {
         shell.addView(scroll,new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
         if(!bare) shell.addView(bottomNav());
-        root.addView(shell);
-        setContentView(root);
+        root.addView(shell,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        if(splashOverlay!=null){
+            if(splashOverlay.getParent()!=null)
+                ((ViewGroup)splashOverlay.getParent())
+                    .removeView(splashOverlay);
+            root.addView(splashOverlay,new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         if(screen==SCR_LOCK)
             getWindow().addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -3374,6 +3415,7 @@ public class MainActivity extends Activity {
     /** Compact Normal-vs-Advanced summary (welcome intro, last page). */
     LinearLayout featureCompareSummary(){
         String[] normal={
+            t("✓ Welcome Splash (Tap-এ Skip)","✓ Welcome splash (tap to skip)"),
             t("✓ Platform Tab ও মোট হিসাব","✓ Platform tabs & totals"),
             t("✓ Personal ও Business","✓ Personal & Business"),
             t("✓ Manual Count ও History","✓ Manual counts & history"),
@@ -3405,6 +3447,9 @@ public class MainActivity extends Activity {
     // ---------- FEATURES / PRIVACY / DEV ----------
     void buildFeatures(LinearLayout content){
         String[][] feats={
+            {"👋",t("Welcome Splash","Welcome Splash"),
+             t("প্রতিবার App খুললেই Logo, App-এর নাম ও Welcome লেখাসহ সুন্দর Splash Screen আসে — নিচের Progress Line ৪.৫ সেকেন্ডে ভরে, তারপর সুন্দর Transition-এ App-এ ঢোকে। অপেক্ষা করতে না চাইলে Screen-এ Tap করলেই Skip হয়ে যাবে। Password Lock বসানো থাকলে Splash-এর পরেই Lock আসবে।",
+               "Every time the app opens, a beautiful splash shows the logo, app name and Welcome text — the progress line fills in 4.5 seconds, then transitions into the app. Tap anywhere to skip. If a password lock is set, it appears right after the splash.")},
             {"🏠",t("Platform Tab","Platform Tabs"),
              t("Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — প্রতিটি Platform-এর মোট ও আজ/৭ দিন/৩০ দিনের পরিবর্তন।",
                "Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — totals and today/7-day/30-day change per platform.")},
@@ -3481,9 +3526,9 @@ public class MainActivity extends Activity {
         // Tier per feature above (same order): true = Advanced column,
         // false = Normal column. Nothing is removed or locked — both
         // columns are free for everyone (no Premium/paid system).
-        boolean[] advanced={false,true,false,true,true,false,false,false,
-            false,true,false,true,false,false,false,false,true,true,true,
-            true,true,true,true,false};
+        boolean[] advanced={false,false,true,false,true,true,false,false,
+            false,false,true,false,true,false,false,false,false,true,true,
+            true,true,true,true,true,false};
         int normalCount=0,advancedCount=0;
         for(int i=0;i<feats.length;i++){
             if(i<advanced.length&&advanced[i]) advancedCount++;
@@ -3586,6 +3631,18 @@ public class MainActivity extends Activity {
         info.addView(settingRow("📱",t("Version","Version"),
             "v"+UpdateChecker.currentVersion(this),()->
                 toast("v"+UpdateChecker.currentVersion(this))));
+        int buildCode=0;
+        try{ buildCode=(int)getPackageManager()
+            .getPackageInfo(getPackageName(),0).getLongVersionCode();
+        }catch(Exception ignored){}
+        final int buildNo=buildCode;
+        info.addView(settingRow("🔨","Developer Build",
+            "v"+UpdateChecker.currentVersion(this)
+            +" (versionCode "+buildNo+") • "
+            +t("Welcome Splashসহ","with Welcome Splash"),()->
+                toast("Developer Build v"
+                    +UpdateChecker.currentVersion(this)
+                    +" ("+buildNo+")")));
         info.addView(settingRow("🤖","Platform","Android",()->
             toast("Android "+Build.VERSION.RELEASE)));
         info.addView(settingRow("🐞",t("Bug Report","Bug Report"),
@@ -3990,6 +4047,7 @@ public class MainActivity extends Activity {
     // ---------- UPDATE POPUP ----------
     /** Bottom popup: version + numbered Bangla changelog + Update/Later. */
     void showUpdatePopup(){
+        if(splashShowing){ runAfterSplash(this::showUpdatePopup); return; }
         String ver=UpdateChecker.pendingVersion(this);
         if(ver.isEmpty()||isFinishing()||screen==SCR_LOCK) return;
         LinearLayout box=col();
@@ -4201,6 +4259,153 @@ public class MainActivity extends Activity {
             }
             return out.toString("UTF-8");
         }
+    }
+
+    // ---------- WELCOME SPLASH (every app open) ----------
+    // Logo + app name + Welcome text + progress line filling over
+    // 4.5 seconds, tap to skip, then a fade/scale transition into
+    // the existing flow underneath (Welcome Intro on first install,
+    // Password Lock if set, otherwise Home) — splash never bypasses
+    // the lock. Shown once per activity creation (cold open), not
+    // on resume/rotation (configChanges are handled in place).
+    View splashOverlay=null;
+    boolean splashShowing=false,splashFinishing=false;
+    android.animation.ValueAnimator splashAnim=null;
+    Runnable afterSplashAction=null;
+    void runAfterSplash(Runnable r){
+        if(!splashShowing){ r.run(); return; }
+        Runnable prev=afterSplashAction;
+        afterSplashAction=()->{ if(prev!=null) prev.run(); r.run(); };
+    }
+    void showSplash(){
+        if(splashShowing||root==null) return;
+        loadPal();
+        splashShowing=true; splashFinishing=false;
+        LinearLayout ov=col();
+        ov.setGravity(Gravity.CENTER);
+        GradientDrawable bg=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{pal.surface,pal.bg,pal.bg});
+        ov.setBackground(bg);
+        ov.setPadding(dp(32),dp(32),dp(32),dp(32));
+        ov.setClickable(true); ov.setFocusable(true);
+        ov.setContentDescription(t(
+            "স্বাগতম — এগিয়ে যেতে tap করুন",
+            "Welcome — tap to continue"));
+        Views.Logo logo=new Views.Logo(this,"Other");
+        LinearLayout.LayoutParams llp=lp(dp(108),dp(108));
+        llp.gravity=Gravity.CENTER_HORIZONTAL;
+        logo.setLayoutParams(llp); ov.addView(logo);
+        TextView name=tv("My Social Tracker",29,pal.text,true);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(0,dp(20),0,dp(4)); ov.addView(name);
+        TextView welcome=tv(t("👋 স্বাগতম — Welcome","👋 Welcome"),
+            19,pal.gold,true);
+        welcome.setGravity(Gravity.CENTER); ov.addView(welcome);
+        TextView tag=tv(t("সব Social Media Followers এক জায়গায়",
+            "All your social followers in one place"),
+            14,pal.muted,false);
+        tag.setGravity(Gravity.CENTER);
+        tag.setPadding(0,dp(6),0,dp(30)); ov.addView(tag);
+        FrameLayout track=new FrameLayout(this);
+        track.setBackground(roundBg(pal.surface2,3,pal.border));
+        LinearLayout.LayoutParams tlp=lp(dp(220),dp(6));
+        tlp.gravity=Gravity.CENTER_HORIZONTAL;
+        track.setLayoutParams(tlp);
+        View fill=new View(this);
+        GradientDrawable fg=new GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{pal.accent,pal.gold});
+        fg.setCornerRadius(dp(3));
+        fill.setBackground(fg);
+        fill.setLayoutParams(new FrameLayout.LayoutParams(
+            dp(220),ViewGroup.LayoutParams.MATCH_PARENT));
+        fill.setPivotX(0f); fill.setScaleX(0f);
+        track.addView(fill); ov.addView(track);
+        TextView skip=tv(t("চাপ দিলে এড়িয়ে যাবেন • Tap to skip",
+            "Tap to skip"),12,pal.muted,false);
+        skip.setGravity(Gravity.CENTER);
+        skip.setPadding(0,dp(16),0,0); ov.addView(skip);
+        LinearLayout bottom=col();
+        LinearLayout.LayoutParams bp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.topMargin=dp(72); bottom.setLayoutParams(bp);
+        TextView ver=tv("Version "+UpdateChecker.currentVersion(this),
+            12,pal.muted,false);
+        ver.setGravity(Gravity.CENTER); bottom.addView(ver);
+        TextView dev=tv("Md. Mashrafe Fardoush",13,pal.muted,true);
+        dev.setGravity(Gravity.CENTER);
+        dev.setPadding(0,dp(4),0,0); bottom.addView(dev);
+        ov.addView(bottom);
+        ov.setOnClickListener(v->finishSplash());
+        splashOverlay=ov;
+        root.addView(ov,new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        // staggered fade-and-rise entrance
+        logo.setAlpha(0f); logo.setScaleX(0.8f); logo.setScaleY(0.8f);
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(650).start();
+        View[] rise={name,welcome,tag,track,skip,bottom};
+        for(int i=0;i<rise.length;i++){
+            rise[i].setAlpha(0f);
+            rise[i].setTranslationY(dp(16));
+            rise[i].animate().alpha(1f).translationY(0f)
+                .setStartDelay(140L+i*110L).setDuration(520)
+                .setInterpolator(
+                    new android.view.animation.DecelerateInterpolator())
+                .start();
+        }
+        // Progress line fills over 4.5s, started on the first drawn
+        // frame so startup time never eats into it; its end (or a
+        // tap) transitions into the app.
+        ov.post(()->{
+            if(!splashShowing||splashFinishing) return;
+            splashAnim=android.animation.ValueAnimator.ofFloat(0f,1f);
+            splashAnim.setDuration(4500);
+            splashAnim.setInterpolator(
+                new android.view.animation.LinearInterpolator());
+            splashAnim.addUpdateListener(a->
+                fill.setScaleX((Float)a.getAnimatedValue()));
+            splashAnim.addListener(
+                new android.animation.AnimatorListenerAdapter(){
+                @Override public void onAnimationEnd(
+                        android.animation.Animator a){
+                    fill.setScaleX(1f); // fully full first
+                    finishSplash();
+                }
+            });
+            splashAnim.start();
+        });
+    }
+    void finishSplash(){
+        if(!splashShowing||splashFinishing) return;
+        splashFinishing=true;
+        if(splashAnim!=null){
+            splashAnim.removeAllListeners();
+            splashAnim.cancel(); splashAnim=null;
+        }
+        final View ov=splashOverlay;
+        if(ov==null||isFinishing()){
+            splashShowing=false; splashOverlay=null;
+            Runnable r=afterSplashAction; afterSplashAction=null;
+            if(r!=null&&!isFinishing()) r.run();
+            return;
+        }
+        // beautiful transition: splash gently grows and fades away,
+        // revealing the lock / welcome intro / app underneath
+        ov.animate().alpha(0f).scaleX(1.05f).scaleY(1.05f)
+            .setDuration(380)
+            .setInterpolator(
+                new android.view.animation.DecelerateInterpolator())
+            .withEndAction(()->{
+                if(ov.getParent()!=null)
+                    ((ViewGroup)ov.getParent()).removeView(ov);
+                if(splashOverlay==ov) splashOverlay=null;
+                splashShowing=false; splashFinishing=false;
+                Runnable r=afterSplashAction; afterSplashAction=null;
+                if(r!=null&&!isFinishing()) r.run();
+            }).start();
     }
 
     // ---------- WELCOME INTRO (first install) ----------
