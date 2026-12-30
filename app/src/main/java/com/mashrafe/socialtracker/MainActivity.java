@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.2 — manual + public auto-fetch follower tracking
+ * My Social Tracker v1.7 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -3314,6 +3314,94 @@ public class MainActivity extends Activity {
         content.addView(fc);
     }
 
+
+    // ---------- FEATURE COMPARISON: Normal vs Advanced (two columns) ----------
+    // This app has NO Premium/paid system: every feature is free for
+    // everyone. The two columns only group features for clarity —
+    // Normal (সাধারণ, everyday core) on the left, Advanced (উন্নত,
+    // extra power) on the right — and the page says so honestly.
+    // Colours come from pal.* so Dark/Mid/Light and every accent
+    // stay readable; text always wraps (never single-line/ellipsised).
+    void wrapText(TextView v){
+        v.setSingleLine(false);
+        v.setEllipsize(null);
+        v.setLineSpacing(0,1.15f);
+        v.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_BALANCED);
+        v.setHyphenationFrequency(
+            android.text.Layout.HYPHENATION_FREQUENCY_NORMAL);
+    }
+    LinearLayout featureColumn(String heading,String sub,boolean advanced){
+        LinearLayout c=col();
+        GradientDrawable bg=roundBg(pal.surface,18,
+            advanced?pal.gold:pal.border);
+        if(advanced) bg.setStroke(dp(2),pal.gold);
+        c.setBackground(bg);
+        c.setPadding(dp(10),dp(12),dp(10),dp(4));
+        TextView h=tv(heading,15,advanced?pal.gold:pal.text,true);
+        h.setGravity(Gravity.CENTER); wrapText(h); c.addView(h);
+        TextView st=tv(sub,11,pal.muted,false);
+        st.setGravity(Gravity.CENTER); wrapText(st);
+        st.setPadding(0,dp(3),0,dp(10)); c.addView(st);
+        return c;
+    }
+    LinearLayout featureMiniCard(String icon,String title,String desc,
+                                 boolean advanced){
+        LinearLayout c=col();
+        c.setBackground(roundBg(pal.surface2,14,
+            advanced?pal.gold:pal.border));
+        c.setPadding(dp(10),dp(10),dp(10),dp(10));
+        LinearLayout.LayoutParams pp=lp(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        pp.setMargins(0,0,0,dp(8)); c.setLayoutParams(pp);
+        TextView ic=tv(icon,20,pal.text,false); wrapText(ic); c.addView(ic);
+        TextView ti=tv(title,13.5f,pal.text,true); wrapText(ti);
+        ti.setPadding(0,dp(4),0,dp(4)); c.addView(ti);
+        TextView de=tv(desc,12,pal.muted,false); wrapText(de); c.addView(de);
+        return c;
+    }
+    /** Side-by-side Normal | Advanced container (equal widths, top-aligned). */
+    LinearLayout featureTwoColumns(LinearLayout normal,LinearLayout advanced){
+        LinearLayout r=row();
+        r.setGravity(Gravity.TOP);
+        r.setPadding(dp(14),dp(6),dp(14),dp(6));
+        r.addView(normal,lpW(1f));
+        View gap=new View(this); gap.setLayoutParams(lp(dp(8),1));
+        r.addView(gap);
+        r.addView(advanced,lpW(1f));
+        return r;
+    }
+    /** Compact Normal-vs-Advanced summary (welcome intro, last page). */
+    LinearLayout featureCompareSummary(){
+        String[] normal={
+            t("✓ Platform Tab ও মোট হিসাব","✓ Platform tabs & totals"),
+            t("✓ Personal ও Business","✓ Personal & Business"),
+            t("✓ Manual Count ও History","✓ Manual counts & history"),
+            t("✓ Graph, Goal ও Ranking","✓ Graphs, goals & ranking"),
+            t("✓ Search, Filter, Sort","✓ Search, filter, sort"),
+            t("✓ বাংলা/English, Theme","✓ Bangla/English, themes")};
+        String[] advanced={
+            t("✓ Auto Fetch ও Refresh","✓ Auto fetch & refresh"),
+            t("✓ Dashboard ও Compare","✓ Dashboard & compare"),
+            t("✓ Watchlist ও আনুমানিক Value","✓ Watchlist & est. value"),
+            t("✓ Backup ও Restore","✓ Backup & restore"),
+            t("✓ Password Lock ও Alert","✓ Password lock & alerts"),
+            t("✓ Home Widget","✓ Home widget")};
+        LinearLayout nc=featureColumn("🟢 Normal\nসাধারণ",
+            t("প্রতিদিনের মূল Feature","Everyday core features"),false);
+        LinearLayout ac=featureColumn("⭐ Advanced\nউন্নত",
+            t("বাড়তি সুবিধা — এগুলোও Free","Extra power — also free"),true);
+        for(String x:normal){
+            TextView v=tv(x,12,pal.text,false); wrapText(v);
+            v.setPadding(0,0,0,dp(7)); nc.addView(v);
+        }
+        for(String x:advanced){
+            TextView v=tv(x,12,pal.text,false); wrapText(v);
+            v.setPadding(0,0,0,dp(7)); ac.addView(v);
+        }
+        return featureTwoColumns(nc,ac);
+    }
+
     // ---------- FEATURES / PRIVACY / DEV ----------
     void buildFeatures(LinearLayout content){
         String[][] feats={
@@ -3390,16 +3478,50 @@ public class MainActivity extends Activity {
              t("সব Data ফোনেই থাকে। Internet শুধু Public Count ও Update Check-এর জন্য।",
                "All data stays on your phone. Internet only for public counts and update checks.")},
         };
-        for(String[] f:feats){
-            LinearLayout c=card();
-            LinearLayout r=row();
-            r.addView(tv(f[0],22,pal.text,false));
-            LinearLayout mid=col(); mid.setPadding(dp(12),0,0,0);
-            mid.addView(tv(f[1],15,pal.text,true));
-            mid.addView(tv(f[2],12,pal.muted,false));
-            r.addView(mid,lpW(1f));
-            c.addView(r); content.addView(c);
+        // Tier per feature above (same order): true = Advanced column,
+        // false = Normal column. Nothing is removed or locked — both
+        // columns are free for everyone (no Premium/paid system).
+        boolean[] advanced={false,true,false,true,true,false,false,false,
+            false,true,false,true,false,false,false,false,true,true,true,
+            true,true,true,true,false};
+        int normalCount=0,advancedCount=0;
+        for(int i=0;i<feats.length;i++){
+            if(i<advanced.length&&advanced[i]) advancedCount++;
+            else normalCount++;
         }
+        // Honest header: no Premium exists in this app.
+        LinearLayout head=card();
+        TextView ht=tv(t("Normal বনাম Advanced — সবই Free ✅",
+            "Normal vs Advanced — everything is free ✅"),
+            16,pal.gold,true);
+        ht.setGravity(Gravity.CENTER); wrapText(ht); head.addView(ht);
+        TextView hb=tv(t(
+            "এই App-এ কোনো Premium বা Paid Feature নেই — টাকা দিয়ে কিছু "
+            +"Unlock করতে হয় না। বোঝার সুবিধার জন্য Featureগুলো দুই "
+            +"কলামে সাজানো: বামে Normal (সাধারণ), ডানে Advanced "
+            +"(উন্নত)। দুই কলামের সব Featureই সবার জন্য চালু।",
+            "This app has no Premium or paid features — nothing to "
+            +"unlock with money. For clarity, features are shown in "
+            +"two columns: Normal on the left, Advanced on the right. "
+            +"Every feature in both columns is available to everyone."),
+            13,pal.muted,false);
+        hb.setGravity(Gravity.CENTER); wrapText(hb);
+        hb.setPadding(0,dp(6),0,0); head.addView(hb);
+        content.addView(head);
+        LinearLayout normalCol=featureColumn("🟢 Normal\nসাধারণ",
+            Prefs.num(this,String.valueOf(normalCount))
+            +t("টি Feature • প্রতিদিনের মূল কাজ",
+               " features • everyday core"),false);
+        LinearLayout advancedCol=featureColumn("⭐ Advanced\nউন্নত",
+            Prefs.num(this,String.valueOf(advancedCount))
+            +t("টি Feature • বাড়তি সুবিধা, এগুলোও Free",
+               " features • extra power, also free"),true);
+        for(int i=0;i<feats.length;i++){
+            boolean adv=i<advanced.length&&advanced[i];
+            (adv?advancedCol:normalCol).addView(
+                featureMiniCard(feats[i][0],feats[i][1],feats[i][2],adv));
+        }
+        content.addView(featureTwoColumns(normalCol,advancedCol));
     }
     void buildPrivacy(LinearLayout content){
         LinearLayout c=card();
@@ -4161,8 +4283,28 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER); title.setPadding(0,dp(16),0,dp(8));
         c.addView(title);
         TextView body=tv(pages[page][2],14,pal.muted,false);
-        body.setGravity(Gravity.CENTER); c.addView(body);
+        body.setGravity(Gravity.CENTER); wrapText(body); c.addView(body);
         content.addView(c);
+        if(page==pages.length-1){
+            // Feature comparison in the intro too: Normal vs Advanced,
+            // side by side — honestly all free (no Premium system).
+            TextView cmpTitle=tv(t(
+                "Normal বনাম Advanced — সব Featureই Free ✅",
+                "Normal vs Advanced — all features are free ✅"),
+                15,pal.gold,true);
+            cmpTitle.setGravity(Gravity.CENTER); wrapText(cmpTitle);
+            cmpTitle.setPadding(dp(14),dp(10),dp(14),0);
+            content.addView(cmpTitle);
+            content.addView(featureCompareSummary());
+            TextView cmpNote=tv(t(
+                "এই App-এ কোনো Premium/Paid Feature নেই। বিস্তারিত "
+                +"তালিকা: Profile → সব Feature",
+                "No Premium/paid features in this app. Full list: "
+                +"Profile → All Features"),12,pal.muted,false);
+            cmpNote.setGravity(Gravity.CENTER); wrapText(cmpNote);
+            cmpNote.setPadding(dp(14),0,dp(14),dp(4));
+            content.addView(cmpNote);
+        }
 
         // dots
         LinearLayout dots=row(); dots.setGravity(Gravity.CENTER);
