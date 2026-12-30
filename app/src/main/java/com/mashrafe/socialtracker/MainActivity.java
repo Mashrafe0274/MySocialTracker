@@ -328,6 +328,8 @@ public class MainActivity extends Activity {
     }
     TextView badge(String s,int bg,int fg){
         TextView v=tv(s,10,fg,true);
+        v.setSingleLine(true); v.setGravity(Gravity.CENTER);
+        v.setMinWidth(dp(52));
         v.setPadding(dp(8),dp(3),dp(8),dp(3));
         v.setBackground(roundBg(bg,10,0));
         LinearLayout.LayoutParams p=lp(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -859,7 +861,10 @@ public class MainActivity extends Activity {
         r.addView(accountAvatar(a,46));
         LinearLayout mid=col(); mid.setPadding(dp(12),0,dp(6),0);
         LinearLayout nameRow=row();
-        nameRow.addView(tv(a.name,15,pal.text,true));
+        TextView nm15=tv(a.name,15,pal.text,true);
+        nm15.setSingleLine(true);
+        nm15.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameRow.addView(nm15,lpW(1f));
         boolean auto=a.autoFetch!=0&&Fetcher.attemptable(a.platform)
             &&!Fetcher.handle(a.platform,a.username).isEmpty();
         nameRow.addView(badge(auto?"AUTO":"MANUAL",
@@ -911,7 +916,7 @@ public class MainActivity extends Activity {
         f.post(()->{
             FrameLayout.LayoutParams fp=(FrameLayout.LayoutParams)
                 fill.getLayoutParams();
-            fp.width=Math.max(dp(10),(int)(f.getWidth()*frac));
+            fp.width=frac<=0?0:Math.max(dp(10),(int)(f.getWidth()*frac));
             fill.setLayoutParams(fp);
         });
         return f;
@@ -1029,35 +1034,14 @@ public class MainActivity extends Activity {
         pvb.addView(catCard("💼 Business",filtered("All",Db.BUSINESS)),lpW(1f));
         content.addView(pvb);
 
-        // ranking
-        content.addView(section(t("🏆 Ranking (Followers)","🏆 Ranking (Followers)")));
-        List<Db.Account> ranked=new ArrayList<>(all);
-        Collections.sort(ranked,(x,y)->
-            Long.compare(Db.current(es(y)),Db.current(es(x))));
-        int rank=1;
-        for(Db.Account a:ranked){
-            LinearLayout c=card();
-            LinearLayout rr=row();
-            rr.addView(tv(Prefs.num(this,String.valueOf(rank++)),16,pal.gold,true));
-            Views.Logo lg=new Views.Logo(this,a.platform);
-            lg.setLayoutParams(lp(dp(34),dp(34)));
-            LinearLayout.LayoutParams lp2=lp(dp(34),dp(34));
-            lp2.setMargins(dp(10),0,dp(10),0); lg.setLayoutParams(lp2);
-            rr.addView(lg);
-            LinearLayout mid=col();
-            mid.addView(tv(a.name,14,pal.text,true));
-            long mile=Db.nextMilestone(Db.current(es(a)));
-            mid.addView(tv(t("পরের Milestone: ","Next milestone: ")
-                +Prefs.compact(this,mile)+" ("
-                +Prefs.fmt(this,mile-Db.current(es(a)))
-                +t(" বাকি)"," to go)"),11,pal.muted,false));
-            rr.addView(mid,lpW(1f));
-            rr.addView(tv(Prefs.fmt(this,Db.current(es(a))),15,pal.text,true));
-            c.addView(rr);
-            c.setClickable(true);
-            final long aid=a.id;
-            c.setOnClickListener(v->{ detailId=aid; screen=SCR_DETAIL; rebuild(); });
-            content.addView(c);
+        // ranking: all platforms together, then each platform alone
+        addRanking(content,t("🏆 সব Platform Ranking (Followers)",
+            "🏆 All Platforms Ranking (Followers)"),all,true);
+        for(String p:Db.PLATFORMS){
+            List<Db.Account> list=filtered(p,"All");
+            if(list.isEmpty()) continue;
+            addRanking(content,"🏆 "+p+" "+t("Ranking","Ranking"),
+                list,false);
         }
 
         List<String[]> alerts=computeAlerts(all);
@@ -1071,6 +1055,42 @@ public class MainActivity extends Activity {
                 v.setOnClickListener(x->{ detailId=aid; screen=SCR_DETAIL; rebuild(); });
                 c.addView(v);
             }
+            content.addView(c);
+        }
+    }
+    /** One ranking list (followers desc, medals for top 3). */
+    void addRanking(LinearLayout content,String title,
+            List<Db.Account> list,boolean showPlatform){
+        content.addView(section(title));
+        List<Db.Account> ranked=new ArrayList<>(list);
+        Collections.sort(ranked,(x,y)->
+            Long.compare(Db.current(es(y)),Db.current(es(x))));
+        int rank=1;
+        for(Db.Account a:ranked){
+            LinearLayout c=card();
+            LinearLayout rr=row();
+            String medal=rank==1?"🥇":rank==2?"🥈":rank==3?"🥉":"";
+            TextView rk=tv((medal.isEmpty()?"":medal+" ")
+                +Prefs.num(this,String.valueOf(rank++)),16,pal.gold,true);
+            rk.setMinWidth(dp(52)); rr.addView(rk);
+            rr.addView(accountAvatar(a,36));
+            LinearLayout mid=col(); mid.setPadding(dp(10),0,dp(6),0);
+            TextView nm=tv(a.name,14,pal.text,true);
+            nm.setSingleLine(true);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mid.addView(nm);
+            long mile=Db.nextMilestone(Db.current(es(a)));
+            mid.addView(tv((showPlatform?a.platform+" • ":"")
+                +t("পরের Milestone: ","Next milestone: ")
+                +Prefs.compact(this,mile)+" ("
+                +Prefs.fmt(this,mile-Db.current(es(a)))
+                +t(" বাকি)"," to go)"),11,pal.muted,false));
+            rr.addView(mid,lpW(1f));
+            rr.addView(tv(Prefs.fmt(this,Db.current(es(a))),15,pal.text,true));
+            c.addView(rr);
+            c.setClickable(true);
+            final long aid=a.id;
+            c.setOnClickListener(v->{ detailId=aid; screen=SCR_DETAIL; rebuild(); });
             content.addView(c);
         }
     }
@@ -1092,7 +1112,10 @@ public class MainActivity extends Activity {
         r.addView(accountAvatar(a,58));
         LinearLayout mid=col(); mid.setPadding(dp(12),0,0,0);
         LinearLayout nameRow=row();
-        nameRow.addView(tv(a.name,19,pal.text,true));
+        TextView nm19=tv(a.name,19,pal.text,true);
+        nm19.setSingleLine(true);
+        nm19.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameRow.addView(nm19,lpW(1f));
         boolean auto=a.autoFetch!=0&&Fetcher.attemptable(a.platform)
             &&!Fetcher.handle(a.platform,a.username).isEmpty();
         nameRow.addView(badge(auto?"AUTO":"MANUAL",
@@ -2507,6 +2530,9 @@ public class MainActivity extends Activity {
             {"🎯",t("Goal ও Milestone","Goals & Milestones"),
              t("Goal Progress Bar, পরের Milestone (100, 500, 1K, 5K, 10K…), গড় Growth থেকে আনুমানিক দিন।",
                "Goal progress bar, next milestone (100, 500, 1K, 5K, 10K…), estimated days from average growth.")},
+            {"🥇",t("Ranking","Ranking"),
+             t("সব Platform মিলিয়ে Ranking, আবার প্রতিটি Platform-এর আলাদা Ranking — Followers অনুযায়ী, প্রথম তিনজনের Medalসহ।",
+               "All-platform ranking plus a separate ranking per platform, by followers, with medals for the top three.")},
             {"🏆",t("Best Grower ও Alert","Best Grower & Alerts"),
              t("আজকের সেরা Growth, বড় বাড়া/কমা, Goal পূরণ ও পুরনো Count-এর Alert।",
                "Today's best grower, big gain/drop, goal-reached and stale-count alerts.")},

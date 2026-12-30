@@ -334,7 +334,71 @@ public class Fetcher {
      * falls back to the username guess / manual count for the rest.
      * Background thread only.
      */
+
+    // ---------- X public count (v1.3) ----------
+    // X's own public page hides the count behind login and the old
+    // syndication follow-button JSON now returns empty for many
+    // accounts, so try, in order: FxEmbed public profile API
+    // (api.fxtwitter.com/2/profile/<handle>, no key/login; exact
+    // name+avatar+followers when it answers), legacy /<handle>,
+    // then syndication info.json. FxEmbed is sometimes degraded
+    // (404 for real accounts) — callers retry on refresh and the
+    // manual count remains the honest fallback.
+    static String jsonStr(String json,String key){
+        Matcher m=Pattern.compile("\""+key+"\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+            .matcher(json);
+        if(!m.find()) return "";
+        return htmlUnescape(m.group(1).replace("\\/","/")
+            .replace("\\\"","\""));
+    }
+    static long jsonLong(String json,String key){
+        Matcher m=Pattern.compile("\""+key+"\"\\s*:\\s*(\\d+)").matcher(json);
+        if(!m.find()) return -1;
+        try{ return Long.parseLong(m.group(1)); }catch(Exception e){ return -1; }
+    }
+    /** Fill li from X public APIs. True if count found. */
+    static boolean fetchXPublic(LinkInfo li){
+        String h=handle("X",li.username);
+        if(h.isEmpty()) return false;
+        String[] urls={
+            "https://api.fxtwitter.com/2/profile/"+h,
+            "https://api.fxtwitter.com/"+h,
+            "https://cdn.syndication.twimg.com/widgets/followbutton/"
+                +"info.json?lang=en&screen_names="+h};
+        for(String url:urls){
+            if(li.count>=0&&!li.name.isEmpty()&&!li.imageUrl.isEmpty())
+                break;
+            try{
+                String json=getCapped(url,400_000,null,
+                    "MySocialTracker/1.3 (Android)");
+                if(json==null||json.trim().isEmpty()) continue;
+                long followers=jsonLong(json,"followers");
+                if(followers<0) followers=jsonLong(json,"followers_count");
+                if(followers>=0&&li.count<0){
+                    li.count=followers; li.countApprox=false;
+                }
+                if(li.name.isEmpty()){
+                    String n=jsonStr(json,"name");
+                    if(!n.isEmpty()) li.name=n;
+                }
+                if(li.imageUrl.isEmpty()){
+                    String img=jsonStr(json,"avatar_url");
+                    if(img.isEmpty())
+                        img=jsonStr(json,"profile_image_url_https");
+                    if(img.startsWith("http"))
+                        li.imageUrl=img.replace("_normal.","_400x400.");
+                }
+            }catch(Exception ignored){ /* next public source */ }
+        }
+        return li.count>=0;
+    }
+
     public static LinkInfo fetchLinkInfo(LinkInfo li){
+        if("X".equals(li.platform)){
+            fetchXPublic(li);
+            if(li.count>=0&&!li.name.isEmpty()&&!li.imageUrl.isEmpty())
+                return li;
+        }
         String url=publicUrl(li);
         // two passes: Telegram sometimes serves a bare page with
         // no name/picture/count; a short pause + retry fixes it
@@ -506,6 +570,16 @@ public class Fetcher {
         li.isLink=true; li.platform=a.platform; li.username=h;
         li.url=publicUrl(li);
         String lastErr="count not on public page (login/API may be needed)";
+        if("X".equals(a.platform)){
+            LinkInfo xli=new LinkInfo();
+            xli.isLink=true; xli.platform="X"; xli.username=h;
+            if(fetchXPublic(xli)){
+                Result r=new Result(); r.ok=true; r.count=xli.count;
+                r.approx=false; r.source="X public profile API";
+                return r;
+            }
+            lastErr="X public API did not answer (retry/manual)";
+        }
         for(String ua:uasFor(a.platform)){
             try{
                 String html=getCapped(li.url,2_800_000,null,ua);
