@@ -5,6 +5,9 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -16,7 +19,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -53,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.0 — manual + public auto-fetch follower tracking
+ * My Social Tracker v1.1 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -92,7 +97,7 @@ public class MainActivity extends Activity {
     // ---------- state ----------
     static final int TAB_HOME=0,TAB_ACCOUNTS=1,TAB_STATS=2,TAB_PROFILE=3;
     static final int SCR_MAIN=0,SCR_DETAIL=1,SCR_FORM=2,SCR_FEATURES=3,
-        SCR_PRIVACY=4,SCR_DEV=5;
+        SCR_PRIVACY=4,SCR_DEV=5,SCR_PROFILE_EDIT=7;
     int tab=TAB_HOME, screen=SCR_MAIN;
     String platformTab="All", catFilter="All", searchQuery="";
     int sortMode=0; // 0 followers,1 name,2 today change
@@ -106,8 +111,12 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
         loadPal();
-        if(!Prefs.sp(this).getBoolean("welcome_seen",false))
+        if(!Prefs.sp(this).getBoolean("welcome_seen",false)){
             screen=6; // SCR_WELCOME (declared below)
+            welcomeFirstInstall=true;
+        }else if(lockIsSet()){
+            screen=8; // SCR_LOCK — existing installs: only if user set it
+        }
         Prefs.ensureChannels(this);
         Prefs.scheduleAll(this);
         if(Build.VERSION.SDK_INT>=33&&!Prefs.canNotify(this)
@@ -120,7 +129,7 @@ public class MainActivity extends Activity {
         handleIntent(getIntent());
         // Pending update popup (once per version per dismissal).
         String pending=UpdateChecker.pendingVersion(this);
-        if(!pending.isEmpty()&&!pending.equals(
+        if(screen!=8&&screen!=6&&!pending.isEmpty()&&!pending.equals(
                 Prefs.sp(this).getString("dismissed_version","")))
             ui.postDelayed(()->showUpdatePopup(),800);
         else if(Prefs.autoUpdate(this)){
@@ -134,18 +143,38 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent i){
         super.onNewIntent(i); setIntent(i); rebuild(); handleIntent(i);
     }
+    @Override protected void onPause(){
+        super.onPause();
+        pausedAt=System.currentTimeMillis();
+        // keep typed values across the onResume rebuild
+        if(screen==SCR_PROFILE_EDIT) captureProfileDraft();
+        if(screen==SCR_FORM) saveFormDraft();
+    }
     @Override protected void onResume(){
         super.onResume();
+        // auto-lock after the chosen time away (not set = never)
+        if(suppressAutoLockOnce) suppressAutoLockOnce=false;
+        else if(lockIsSet()&&screen!=SCR_LOCK&&screen!=SCR_WELCOME
+                &&lockTimeoutMinutes()>0&&pausedAt>0
+                &&System.currentTimeMillis()-pausedAt
+                    >lockTimeoutMinutes()*60000L)
+            screen=SCR_LOCK;
         if(root!=null) rebuild();
     }
     void handleIntent(Intent i){
-        if(i!=null&&i.getBooleanExtra(SocialWidget.EXTRA_ADD_COUNT,false)){
+        if(screen!=8&&i!=null&&i.getBooleanExtra(SocialWidget.EXTRA_ADD_COUNT,false)){
             i.removeExtra(SocialWidget.EXTRA_ADD_COUNT);
             ui.postDelayed(this::pickAccountForCount,300);
         }
     }
     @Override public void onBackPressed(){
-        if(screen!=SCR_MAIN){ screen=SCR_MAIN; rebuild(); }
+        if(screen==SCR_LOCK) super.onBackPressed(); // exit, stay locked
+        else if(screen==SCR_LOCK_SETUP&&lockSetupMode==0)
+            afterLockSetupDone(); // back = No lock
+        else if(screen==SCR_LOCK_SETUP||screen==SCR_PROFILE_EDIT){
+            tab=TAB_PROFILE; screen=SCR_MAIN; rebuild();
+        }
+        else if(screen!=SCR_MAIN){ screen=SCR_MAIN; rebuild(); }
         else if(tab!=TAB_HOME){ tab=TAB_HOME; rebuild(); }
         else super.onBackPressed();
     }
@@ -161,16 +190,7 @@ public class MainActivity extends Activity {
     }
     void dataChanged(){
         SocialWidget.updateAll(this);
-        if(Prefs.sp(this).getBoolean("auto_backup",false)){
-            new Thread(()->{
-                try{
-                    File f=new File(getFilesDir(),"auto-backup.json");
-                    try(FileOutputStream o=new FileOutputStream(f)){
-                        o.write(buildBackupJson().getBytes(StandardCharsets.UTF_8));
-                    }
-                }catch(Exception ignored){}
-            }).start();
-        }
+        autoBackupToFolder(); // simple: chosen folder stays up to date
     }
 
     // ---------- small UI helpers ----------
@@ -284,7 +304,9 @@ public class MainActivity extends Activity {
         root=new FrameLayout(this);
         root.setBackgroundColor(pal.bg);
         LinearLayout shell=col();
-        if(screen!=SCR_WELCOME) shell.addView(header());
+        boolean bare=screen==SCR_WELCOME||screen==SCR_LOCK
+            ||(screen==SCR_LOCK_SETUP&&lockSetupMode==0);
+        if(!bare) shell.addView(header());
         else shell.addView(spacer(24));
         ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true);
@@ -297,6 +319,9 @@ public class MainActivity extends Activity {
             case SCR_FEATURES: buildFeatures(content); break;
             case SCR_PRIVACY: buildPrivacy(content); break;
             case SCR_DEV: buildDev(content); break;
+            case SCR_PROFILE_EDIT: buildProfileEdit(content); break;
+            case SCR_LOCK: buildLock(content); break;
+            case SCR_LOCK_SETUP: buildLockSetup(content); break;
             default:
                 if(tab==TAB_HOME) buildHome(content);
                 else if(tab==TAB_ACCOUNTS) buildAccounts(content);
@@ -306,9 +331,14 @@ public class MainActivity extends Activity {
         scroll.addView(content);
         shell.addView(scroll,new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
-        if(screen!=SCR_WELCOME) shell.addView(bottomNav());
+        if(!bare) shell.addView(bottomNav());
         root.addView(shell);
         setContentView(root);
+        if(screen==SCR_LOCK)
+            getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE);
         // status bar follows theme
         getWindow().setStatusBarColor(pal.bg);
         getWindow().setNavigationBarColor(pal.bg);
@@ -328,7 +358,7 @@ public class MainActivity extends Activity {
         if(screen!=SCR_MAIN){
             TextView back=tv("←",24,pal.gold,true);
             back.setPadding(dp(4),0,dp(12),0); back.setClickable(true);
-            back.setOnClickListener(v->{ screen=SCR_MAIN; rebuild(); });
+            back.setOnClickListener(v->onBackPressed());
             h.addView(back);
         }else{
             Views.Logo logo=new Views.Logo(this,"Other");
@@ -343,6 +373,8 @@ public class MainActivity extends Activity {
             :screen==SCR_FEATURES?t("সব Feature","All Features")
             :screen==SCR_PRIVACY?"Privacy Policy"
             :screen==SCR_DEV?"Developer Info"
+            :screen==SCR_PROFILE_EDIT?t("Profile Edit","Edit Profile")
+            :screen==SCR_LOCK_SETUP?"Password Lock"
             :"My Social Tracker";
         titles.addView(tv(title,19,pal.text,true));
         titles.addView(tv(t("সব Followers এক জায়গায়","All your followers, one place"),
@@ -358,7 +390,30 @@ public class MainActivity extends Activity {
         search.setPadding(dp(8),dp(4),dp(8),dp(4)); search.setClickable(true);
         search.setOnClickListener(v->{ tab=TAB_ACCOUNTS; screen=SCR_MAIN; rebuild(); });
         h.addView(search);
+        // profile icon (photo if set) -> tap opens Profile
+        View profIcon=headerProfileIcon();
+        profIcon.setClickable(true);
+        profIcon.setContentDescription("Profile");
+        profIcon.setOnClickListener(v->{
+            tab=TAB_PROFILE; screen=SCR_MAIN; rebuild(); });
+        h.addView(profIcon);
         return h;
+    }
+
+    View headerProfileIcon(){
+        File f=new File(getFilesDir(),"profile.jpg");
+        if(f.exists()){
+            ImageView iv=avatarView(36);
+            LinearLayout.LayoutParams p=lp(dp(36),dp(36));
+            p.setMargins(dp(6),0,dp(2),0); iv.setLayoutParams(p);
+            return iv;
+        }
+        TextView tvIcon=tv("👤",17,pal.gold,false);
+        tvIcon.setGravity(Gravity.CENTER);
+        tvIcon.setBackground(roundBg(pal.surface2,18,pal.gold));
+        LinearLayout.LayoutParams p=lp(dp(36),dp(36));
+        p.setMargins(dp(6),0,dp(2),0); tvIcon.setLayoutParams(p);
+        return tvIcon;
     }
 
     View bottomNav(){
@@ -1157,11 +1212,157 @@ public class MainActivity extends Activity {
 
     // ---------- ADD / EDIT FORM ----------
     String formPlatform="Telegram", formCategory=Db.PERSONAL;
+    // live form widgets (autofill updates them in place, no rebuild)
+    EditText formLinkIn,formNameIn,formUserIn;
+    TextView formStatusTv;
+    final Map<String,LinearLayout> formPlatformCells=new HashMap<>();
+    String lastAutoLink="",lastAutoName="",lastAutoUser="";
+    final Runnable formAutofillRun=()->{
+        if(formLinkIn!=null) autofillFromLink(false);
+    };
+
+    void paintPlatformCells(){
+        for(Map.Entry<String,LinearLayout> e:formPlatformCells.entrySet()){
+            boolean sel=e.getKey().equals(formPlatform);
+            e.getValue().setBackground(roundBg(
+                sel?pal.surface2:pal.surface,14,sel?pal.gold:pal.border));
+            if(e.getValue().getChildCount()>1
+                    &&e.getValue().getChildAt(1) instanceof TextView){
+                TextView lb=(TextView)e.getValue().getChildAt(1);
+                lb.setTextColor(sel?pal.gold:pal.text);
+                lb.setTypeface(sel?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
+            }
+        }
+    }
+    void formStatus(String s){
+        if(formStatusTv!=null) formStatusTv.setText(s);
+    }
+
+    /**
+     * Link autofill: pasting a channel/profile link fills platform,
+     * username and name (public page title, else a guess from the
+     * username). A name the user typed themselves is never replaced.
+     */
+    void autofillFromLink(boolean force){
+        if(formLinkIn==null||formNameIn==null||formUserIn==null) return;
+        String raw=formLinkIn.getText().toString().trim();
+        if(raw.isEmpty()) return;
+        if(!force&&raw.equals(lastAutoLink)) return;
+        Fetcher.LinkInfo li=Fetcher.parseLink(raw);
+        if(!li.isLink&&!force) return;
+        lastAutoLink=raw;
+        if(li.isLink){
+            formPlatform=li.platform;
+            paintPlatformCells();
+        }
+        if(!li.username.isEmpty()){
+            formUserIn.setText(li.username);
+            lastAutoUser=li.username;
+        }
+        String curName=formNameIn.getText().toString().trim();
+        boolean nameReplaceable=curName.isEmpty()
+            ||curName.equals(lastAutoName);
+        if(nameReplaceable&&!li.nameGuess.isEmpty()){
+            formNameIn.setText(li.nameGuess);
+            lastAutoName=li.nameGuess;
+        }
+        if(!li.isLink){
+            formStatus(t("Username থেকে নাম বসানো হয়েছে — ঠিক করে Save করুন।",
+                "Name filled from username — check and save."));
+            return;
+        }
+        formStatus(t("🔎 Link থেকে নাম আনা হচ্ছে…",
+            "🔎 Fetching the name from the link…"));
+        final String linkAtStart=raw;
+        final boolean canReplaceName=nameReplaceable;
+        new Thread(()->{
+            String real=Fetcher.fetchPublicName(li);
+            ui.post(()->{
+                if(formLinkIn==null||screen!=SCR_FORM) return;
+                if(!linkAtStart.equals(
+                        formLinkIn.getText().toString().trim())) return;
+                if(!li.username.isEmpty()
+                        &&!li.username.equals(
+                            formUserIn.getText().toString().trim())
+                        &&formUserIn.getText().toString().trim()
+                            .equals(lastAutoUser)){
+                    formUserIn.setText(li.username);
+                    lastAutoUser=li.username;
+                }
+                if(!real.isEmpty()&&canReplaceName){
+                    String now=formNameIn.getText().toString().trim();
+                    if(now.isEmpty()||now.equals(lastAutoName)){
+                        formNameIn.setText(real);
+                        lastAutoName=real;
+                    }
+                }
+                boolean hasName=!formNameIn.getText().toString()
+                    .trim().isEmpty();
+                formStatus(hasName
+                    ?t("✅ "+formPlatform+" • Username ও নাম বসানো হয়েছে — "
+                        +"দেখে Save করুন।",
+                       "✅ "+formPlatform+" • username and name filled — "
+                        +"check and save.")
+                    :t("ℹ️ "+formPlatform+" বোঝা গেছে, কিন্তু নাম আনা যায়নি "
+                        +"(Login লাগতে পারে) — নামটা লিখে Save করুন।",
+                       "ℹ️ "+formPlatform+" detected, but the name could "
+                        +"not be fetched (login may be needed) — "
+                        +"type the name and save."));
+            });
+        },"link-autofill").start();
+    }
+
     void buildForm(LinearLayout content){
         Db.Account existing=editingId>0?Db.get(this).account(editingId):null;
         LinearLayout c=card();
-        c.addView(tv(t("Platform বাছুন","Choose platform"),14,pal.gold,true));
+
+        // 1) link first — paste and everything else fills itself
+        c.addView(tv(t("🔗 Channel / Profile Link","🔗 Channel / Profile Link"),
+            14,pal.gold,true));
+        c.addView(tv(t("Link Paste করলেই Platform, Username ও নাম নিজে নিজে "
+                +"বসে যাবে। তারপর শুধু Save করুন।",
+                "Paste a link and platform, username and name fill in "
+                +"automatically. Then just save."),
+            12,pal.muted,false));
+        String existingLink="";
+        if(existing!=null){
+            String u=existing.username==null?"":existing.username.trim();
+            existingLink=u.startsWith("http")?u:"";
+        }
+        formLinkIn=input(t("Link Paste করুন…","Paste link here…"),
+            draftVal("link",existingLink),
+            InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        formLinkIn.setId(9000); c.addView(formLinkIn);
+        LinearLayout linkRow=row();
+        Button fetchBtn=ghostBtn(t("✨ Link থেকে তথ্য আনুন",
+            "✨ Fill from link"));
+        fetchBtn.setOnClickListener(v->{
+            if(formLinkIn.getText().toString().trim().isEmpty())
+                toast(t("আগে Link Paste করুন","Paste a link first"));
+            else autofillFromLink(true);
+        });
+        linkRow.addView(fetchBtn,lpW(1f));
+        c.addView(linkRow);
+        formStatusTv=tv("",12,pal.green,false);
+        formStatusTv.setPadding(0,dp(6),0,0);
+        c.addView(formStatusTv);
+        // paste detection: autofill shortly after the link settles
+        formLinkIn.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int n){}
+            public void onTextChanged(CharSequence s,int a,int b,int n){}
+            public void afterTextChanged(Editable s){
+                ui.removeCallbacks(formAutofillRun);
+                String v=s.toString().trim();
+                if(v.length()>=8&&(v.contains("://")||v.contains(".")
+                        &&v.contains("/")))
+                    ui.postDelayed(formAutofillRun,650);
+            }
+        });
+
+        c.addView(spacer(12));
+        c.addView(tv(t("Platform","Platform"),14,pal.gold,true));
         // platform grid (4 + 3)
+        formPlatformCells.clear();
         LinearLayout grid=col(); grid.setPadding(0,dp(8),0,dp(4));
         for(int rowI=0;rowI<2;rowI++){
             LinearLayout gr=row();
@@ -1173,27 +1374,25 @@ public class MainActivity extends Activity {
                 String p=Db.PLATFORMS[idx];
                 LinearLayout cell=col(); cell.setGravity(Gravity.CENTER);
                 cell.setPadding(dp(4),dp(10),dp(4),dp(8));
-                boolean sel=p.equals(formPlatform);
-                cell.setBackground(roundBg(sel?pal.surface2:pal.surface,14,
-                    sel?pal.gold:pal.border));
                 Views.Logo lg=new Views.Logo(this,p);
                 lg.setLayoutParams(lp(dp(42),dp(42))); cell.addView(lg);
-                TextView lb=tv(p,11,sel?pal.gold:pal.text,sel);
+                TextView lb=tv(p,11,pal.text,false);
                 lb.setGravity(Gravity.CENTER); cell.addView(lb);
                 LinearLayout.LayoutParams cp=lpW(1f);
                 cp.setMargins(dp(3),dp(3),dp(3),dp(3));
                 cell.setLayoutParams(cp);
                 cell.setClickable(true);
                 cell.setOnClickListener(v->{
-                    // keep typed values across rebuild
                     saveFormDraft();
                     formPlatform=p; rebuild();
                 });
+                formPlatformCells.put(p,cell);
                 gr.addView(cell);
             }
             grid.addView(gr);
         }
         c.addView(grid);
+        paintPlatformCells();
         c.addView(tv(Fetcher.reliable(formPlatform)
             ?t("✅ এই Platform-এর Count Public Page থেকে Auto আসবে "
                +"(Username/Link ঠিক থাকলে)।",
@@ -1210,15 +1409,16 @@ public class MainActivity extends Activity {
 
         c.addView(spacer(10));
         c.addView(tv(t("নাম *","Name *"),13,pal.text,true));
-        EditText nameIn=input(t("যেমন: বিস্ময়িকা / আমার Channel",
-            "e.g. My Channel"),draftVal("name",existing==null?"":existing.name),
+        formNameIn=input(t("Channel / Account-এর নাম","Channel / account name"),
+            draftVal("name",existing==null?"":existing.name),
             InputType.TYPE_CLASS_TEXT);
-        nameIn.setId(9001); c.addView(nameIn);
+        formNameIn.setId(9001); c.addView(formNameIn);
         c.addView(tv(t("Username / Link","Username / Link"),13,pal.text,true));
-        EditText userIn=input(usernameHint(formPlatform),
+        formUserIn=input(usernameHint(formPlatform),
             draftVal("username",existing==null?"":existing.username),
             InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        userIn.setId(9002); c.addView(userIn);
+        formUserIn.setId(9002); c.addView(formUserIn);
+        final EditText nameIn=formNameIn, userIn=formUserIn;
 
         c.addView(tv(t("Category","Category"),13,pal.text,true));
         LinearLayout catRow=row(); catRow.setPadding(0,dp(4),0,dp(8));
@@ -1233,7 +1433,7 @@ public class MainActivity extends Activity {
 
         c.addView(tv(t("Goal (Followers, ঐচ্ছিক)","Goal (followers, optional)"),
             13,pal.text,true));
-        EditText goalIn=input(t("যেমন: 10000","e.g. 10000"),
+        EditText goalIn=input(t("Goal সংখ্যা (ঐচ্ছিক)","Goal number (optional)"),
             draftVal("goal",existing==null||existing.goal==0?""
                 :String.valueOf(existing.goal)),
             InputType.TYPE_CLASS_NUMBER);
@@ -1243,7 +1443,8 @@ public class MainActivity extends Activity {
         if(existing==null){
             c.addView(tv(t("বর্তমান Count (ঐচ্ছিক, আজকের তারিখে বসবে)",
                 "Current count (optional, saved for today)"),13,pal.text,true));
-            initIn=input(t("যেমন: 1250","e.g. 1250"),draftVal("init",""),
+            initIn=input(t("বর্তমান Follower সংখ্যা (ঐচ্ছিক)",
+                "Current follower count (optional)"),draftVal("init",""),
                 InputType.TYPE_CLASS_NUMBER);
             initIn.setId(9004); c.addView(initIn);
         }
@@ -1266,13 +1467,33 @@ public class MainActivity extends Activity {
         sp.setMargins(0,dp(16),0,0); save.setLayoutParams(sp);
         final EditText fInit=initIn;
         save.setOnClickListener(v->{
+            // fast tap before autofill ran: parse the link right now
+            String link=formLinkIn.getText().toString().trim();
+            if(!link.isEmpty()&&!link.equals(lastAutoLink)){
+                Fetcher.LinkInfo li=Fetcher.parseLink(link);
+                if(li.isLink){
+                    formPlatform=li.platform;
+                    if(!li.username.isEmpty()
+                            &&userIn.getText().toString().trim().isEmpty())
+                        userIn.setText(li.username);
+                    if(nameIn.getText().toString().trim().isEmpty()
+                            &&!li.nameGuess.isEmpty())
+                        nameIn.setText(li.nameGuess);
+                }
+            }
             String name=nameIn.getText().toString().trim();
+            String username=userIn.getText().toString().trim();
+            if(name.isEmpty()&&!username.isEmpty()){
+                name=Fetcher.prettyName(username);
+                if(name.isEmpty()) name=username;
+            }
             if(name.isEmpty()){
-                toast(t("নাম দিন","Please enter a name")); return;
+                toast(t("Link Paste করুন অথবা নাম দিন",
+                    "Paste a link or enter a name")); return;
             }
             Db.Account a=existing==null?new Db.Account():existing;
             a.platform=formPlatform; a.name=name;
-            a.username=userIn.getText().toString().trim();
+            a.username=username.isEmpty()&&!link.isEmpty()?link:username;
             a.category=formCategory;
             a.goal=parseLong(goalIn.getText().toString());
             a.autoFetch=autoSw.isChecked()?1:0;
@@ -1301,26 +1522,30 @@ public class MainActivity extends Activity {
         });
         c.addView(save);
         content.addView(c);
+        // link already in the field (draft/edit): fill once
+        String startLink=formLinkIn.getText().toString().trim();
+        if(!startLink.isEmpty()&&existing==null
+                &&formNameIn.getText().toString().trim().isEmpty())
+            ui.postDelayed(formAutofillRun,400);
     }
     String usernameHint(String platform){
         switch(platform){
-            case "Telegram": return t("যেমন: @Bisshoyika বা t.me/Bisshoyika",
-                "e.g. @mychannel or t.me/mychannel");
-            case "YouTube": return t("যেমন: @MyChannel বা Channel Link",
-                "e.g. @MyChannel or channel link");
-            case "X": return t("যেমন: @Mashrafe_02","e.g. @username");
-            case "TikTok": return t("যেমন: @username","e.g. @username");
-            case "Instagram": return t("যেমন: username","e.g. username");
-            case "Facebook": return t("যেমন: Page Username / Link",
-                "e.g. page username / link");
+            case "Telegram": return t("Username বা Link","Username or link");
+            case "YouTube": return t("Channel Username বা Link",
+                "Channel username or link");
+            case "X": return t("Username বা Link","Username or link");
+            case "TikTok": return t("Username বা Link","Username or link");
+            case "Instagram": return t("Username বা Link","Username or link");
+            case "Facebook": return t("Page Username বা Link",
+                "Page username or link");
             default: return t("Username / Link (ঐচ্ছিক)","Username / link (optional)");
         }
     }
     // form draft survives platform/category rebuilds
     final Map<String,String> formDraft=new HashMap<>();
     void saveFormDraft(){
-        int[] ids={9001,9002,9003,9004};
-        String[] keys={"name","username","goal","init"};
+        int[] ids={9000,9001,9002,9003,9004};
+        String[] keys={"link","name","username","goal","init"};
         for(int i=0;i<ids.length;i++){
             View v=root==null?null:root.findViewById(ids[i]);
             if(v instanceof EditText)
@@ -1331,7 +1556,10 @@ public class MainActivity extends Activity {
         String v=formDraft.get(key);
         return v!=null?v:fallback;
     }
-    void clearFormDraft(){ formDraft.clear(); }
+    void clearFormDraft(){
+        formDraft.clear();
+        lastAutoLink=""; lastAutoName=""; lastAutoUser="";
+    }
     long parseLong(String s){
         try{ return Long.parseLong(s.trim().replace(",","")
             .replace(" ","")); }catch(Exception e){ return 0; }
@@ -1463,29 +1691,23 @@ public class MainActivity extends Activity {
         String pname=Prefs.profileName(this);
         mid.addView(tv(pname.isEmpty()?t("আপনার নাম বসান","Set your name"):pname,
             18,pal.text,true));
+        String pbio=Prefs.profileBio(this);
+        if(!pbio.isEmpty())
+            mid.addView(tv(pbio,13,pal.muted,false));
         mid.addView(tv(t("মোট ","Total ")+Prefs.fmt(this,
             totalOf(filtered("All","All")))+" Followers • "
             +Prefs.num(this,String.valueOf(accounts.size()))
             +" "+t("টি Account","accounts"),12,pal.muted,false));
         r.addView(mid,lpW(1f));
+        // small Edit option -> one edit page, one Save for everything
+        TextView editPill=tv(t("✏️ Edit","✏️ Edit"),12,pal.gold,true);
+        editPill.setPadding(dp(12),dp(6),dp(12),dp(6));
+        editPill.setBackground(roundBg(pal.surface2,16,pal.gold));
+        editPill.setClickable(true);
+        editPill.setContentDescription(t("Profile Edit","Edit Profile"));
+        editPill.setOnClickListener(v->openProfileEdit());
+        r.addView(editPill);
         pc.addView(r);
-        LinearLayout acts=row(); acts.setPadding(0,dp(12),0,0);
-        Button editName=ghostBtn(t("✏️ নাম Edit","✏️ Edit Name"));
-        editName.setOnClickListener(v->editProfileName());
-        acts.addView(editName,lpW(1f));
-        View g=new View(this); g.setLayoutParams(lp(dp(8),1)); acts.addView(g);
-        Button editPhoto=ghostBtn(t("🖼️ ছবি বদলান","🖼️ Change Photo"));
-        editPhoto.setOnClickListener(v->pickProfilePhoto());
-        acts.addView(editPhoto,lpW(1f));
-        pc.addView(acts);
-        if(new File(getFilesDir(),"profile.jpg").exists()){
-            TextView rm=tv(t("ছবি মুছুন","Remove photo"),12,pal.red,false);
-            rm.setPadding(0,dp(10),0,0); rm.setClickable(true);
-            rm.setOnClickListener(v->confirm(t("ছবি মুছবেন?","Remove photo?"),
-                "",()->{ new File(getFilesDir(),"profile.jpg").delete();
-                    rebuild(); }));
-            pc.addView(rm);
-        }
         content.addView(pc);
 
         // appearance
@@ -1553,33 +1775,77 @@ public class MainActivity extends Activity {
             }));
         content.addView(rc);
 
-        // backup
+        // backup (simple): Refresh re-backs up to the chosen folder,
+        // Restore brings it back, small Change Folder option.
         content.addView(section(t("💾 Backup","💾 Backup")));
         LinearLayout bc=card();
-        bc.addView(settingRow("📤",t("Backup Export (JSON)","Export backup (JSON)"),
-            t("সব Account ও History একটি File-এ","All accounts & history in one file"),
-            this::exportBackup));
-        bc.addView(settingRow("📥",t("Backup Import","Import backup"),
-            t("আগের Backup File থেকে ফিরিয়ে আনুন","Restore from a backup file"),
-            this::importBackupPick));
-        bc.addView(settingRow("🔗",t("Backup Share করুন","Share backup"),
-            t("WhatsApp / Telegram / Drive-এ পাঠান","Send via WhatsApp / Telegram / Drive"),
-            this::shareBackup));
-        bc.addView(switchRow("🛡️",t("Auto Backup","Auto backup"),
-            t("পরিবর্তন হলেই App-এর ভেতরে Backup রাখবে",
-              "Keep an in-app backup on every change"),
-            Prefs.sp(this).getBoolean("auto_backup",false),v->{
-                Prefs.sp(this).edit().putBoolean("auto_backup",v).apply();
-                if(v) dataChanged();
-            }));
+        String folderName=backupFolderName();
+        long lastBackup=Prefs.sp(this).getLong("last_backup_at",0);
+        bc.addView(tv(folderName.isEmpty()
+            ?t("Backup Folder বাছাই করা হয়নি। একবার Folder বাছুন — "
+               +"তারপর Refresh চাপলেই সর্বশেষ Data সেখানে Backup হবে, "
+               +"আর Data বদলালে নিজে নিজেই Backup হয়ে যাবে।",
+               "No backup folder chosen yet. Choose one once — then "
+               +"Refresh backs up the latest data there, and changes "
+               +"back up automatically.")
+            :t("📁 Folder: ","📁 Folder: ")+folderName
+             +(lastBackup>0?t("\nশেষ Backup: ","\nLast backup: ")
+                 +Prefs.timeLabel(this,lastBackup):""),
+            12,pal.muted,false));
+        Button refreshBackup=primaryBtn(t("🔄 Refresh Backup",
+            "🔄 Refresh Backup"));
+        LinearLayout.LayoutParams rbp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbp.setMargins(0,dp(12),0,0); refreshBackup.setLayoutParams(rbp);
+        refreshBackup.setOnClickListener(v->refreshBackup());
+        bc.addView(refreshBackup);
+        Button restoreBackup=ghostBtn(t("📥 Restore Backup",
+            "📥 Restore Backup"));
+        LinearLayout.LayoutParams rsp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        rsp.setMargins(0,dp(8),0,0); restoreBackup.setLayoutParams(rsp);
+        restoreBackup.setOnClickListener(v->restoreBackup());
+        bc.addView(restoreBackup);
+        TextView changeFolder=tv(folderName.isEmpty()
+            ?t("📁 Folder বাছুন","📁 Choose Folder")
+            :t("Folder বদলান","Change Folder"),12,pal.gold,true);
+        changeFolder.setPadding(0,dp(10),0,0);
+        changeFolder.setClickable(true);
+        changeFolder.setOnClickListener(v->pickBackupFolder());
+        bc.addView(changeFolder);
         content.addView(bc);
+
+        // password lock (Settings only; never forced on existing users)
+        content.addView(section(t("🔐 Password Lock","🔐 Password Lock")));
+        LinearLayout lc=card();
+        if(!lockIsSet()){
+            lc.addView(settingRow("🔐",
+                t("Password Lock বসান","Set Password Lock"),
+                t("App খুলতে Password/PIN লাগবে (ঐচ্ছিক)",
+                  "Require a password/PIN to open the app (optional)"),
+                ()->{ lockSetupMode=1; screen=SCR_LOCK_SETUP; rebuild(); }));
+        }else{
+            lc.addView(settingRow("🔑",
+                t("Password বদলান","Change Password"),
+                t("বর্তমান Password লাগবে","Current password required"),
+                ()->{ lockSetupMode=2; screen=SCR_LOCK_SETUP; rebuild(); }));
+            lc.addView(settingRow("⏱️",
+                t("Auto-Lock সময়","Auto-Lock Time"),
+                lockTimeoutLabel(),this::pickLockTimeout));
+            lc.addView(settingRow("🔓",
+                t("Password Lock তুলে দিন","Remove Password Lock"),
+                t("বর্তমান Password লাগবে","Current password required"),
+                ()->{ lockSetupMode=3; screen=SCR_LOCK_SETUP; rebuild(); }));
+        }
+        content.addView(lc);
 
         // about
         content.addView(section(t("ℹ️ সম্পর্কে","ℹ️ About")));
         LinearLayout oc=card();
         oc.addView(settingRow("👋",t("Welcome Intro আবার দেখুন","Replay Welcome Intro"),
             t("প্রথমবারের পরিচিতি পেজগুলো","The first-install intro pages"),
-            ()->{ welcomePage=0; screen=SCR_WELCOME; rebuild(); }));
+            ()->{ welcomePage=0; welcomeFirstInstall=false;
+                screen=SCR_WELCOME; rebuild(); }));
         oc.addView(settingRow("⭐",t("সব Feature","All Features"),
             t("এই App-এ যা যা আছে","Everything in this app"),
             ()->{ screen=SCR_FEATURES; rebuild(); }));
@@ -1656,26 +1922,143 @@ public class MainActivity extends Activity {
         });
         return iv;
     }
-    void editProfileName(){
-        EditText in=input(t("আপনার নাম","Your name"),Prefs.profileName(this),
-            InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        LinearLayout box=col(); box.setPadding(dp(20),dp(8),dp(20),0);
-        box.addView(in);
-        dlg().setTitle(t("নাম Edit","Edit Name")).setView(box)
-            .setPositiveButton(t("Save","Save"),(d,w)->{
-                Prefs.sp(this).edit()
-                    .putString("profile_name",in.getText().toString().trim())
-                    .apply();
-                rebuild();
-            })
-            .setNegativeButton(t("বাতিল","Cancel"),null).show();
+    // ---------- PROFILE EDIT (one page, one Save) ----------
+    String profileDraftName=null,profileDraftBio=null;
+    Bitmap profileDraftPhoto=null;   // picked, not yet saved
+    boolean profileDraftRemovePhoto=false;
+    EditText profileNameIn,profileBioIn;
+    ImageView profilePhotoPreview;
+
+    void openProfileEdit(){
+        profileDraftName=null; profileDraftBio=null;
+        profileDraftPhoto=null; profileDraftRemovePhoto=false;
+        screen=SCR_PROFILE_EDIT; rebuild();
     }
+    void captureProfileDraft(){
+        if(profileNameIn!=null)
+            profileDraftName=profileNameIn.getText().toString();
+        if(profileBioIn!=null)
+            profileDraftBio=profileBioIn.getText().toString();
+    }
+    void buildProfileEdit(LinearLayout content){
+        LinearLayout c=card();
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        // photo preview: staged pick > remove > saved photo > placeholder
+        profilePhotoPreview=new ImageView(this);
+        profilePhotoPreview.setLayoutParams(lp(dp(96),dp(96)));
+        profilePhotoPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        profilePhotoPreview.setClipToOutline(true);
+        profilePhotoPreview.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View view,Outline outline){
+                outline.setOval(0,0,view.getWidth(),view.getHeight());
+            }
+        });
+        if(profileDraftPhoto!=null)
+            profilePhotoPreview.setImageBitmap(profileDraftPhoto);
+        else if(!profileDraftRemovePhoto){
+            File f=new File(getFilesDir(),"profile.jpg");
+            if(f.exists()){
+                Bitmap bm=BitmapFactory.decodeFile(f.getAbsolutePath());
+                if(bm!=null) profilePhotoPreview.setImageBitmap(bm);
+            }
+        }
+        if(profilePhotoPreview.getDrawable()==null){
+            profilePhotoPreview.setImageResource(
+                R.drawable.ic_launcher_foreground);
+            profilePhotoPreview.setBackground(
+                roundBg(pal.surface2,48,pal.gold));
+        }
+        c.addView(profilePhotoPreview);
+        Button changePhoto=ghostBtn(t("🖼️ Gallery থেকে ছবি বাছুন",
+            "🖼️ Choose Photo from Gallery"));
+        LinearLayout.LayoutParams cpp=lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpp.setMargins(0,dp(12),0,0); changePhoto.setLayoutParams(cpp);
+        changePhoto.setOnClickListener(v->pickProfilePhoto());
+        c.addView(changePhoto);
+        if(profileDraftPhoto!=null||(!profileDraftRemovePhoto
+                &&new File(getFilesDir(),"profile.jpg").exists())){
+            TextView rm=tv(t("ছবি মুছুন","Remove photo"),12,pal.red,false);
+            rm.setPadding(0,dp(10),0,0); rm.setClickable(true);
+            rm.setOnClickListener(v->{
+                captureProfileDraft();
+                profileDraftPhoto=null; profileDraftRemovePhoto=true;
+                rebuild();
+            });
+            c.addView(rm);
+        }
+        content.addView(c);
+
+        LinearLayout fc=card();
+        fc.addView(tv(t("নাম","Name"),13,pal.text,true));
+        profileNameIn=input(t("আপনার নাম","Your name"),
+            profileDraftName!=null?profileDraftName:Prefs.profileName(this),
+            InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        fc.addView(profileNameIn);
+        fc.addView(tv(t("Bio (ঐচ্ছিক)","Bio (optional)"),13,pal.text,true));
+        profileBioIn=input(t("নিজের সম্পর্কে এক লাইন (ঐচ্ছিক)",
+            "One line about you (optional)"),
+            profileDraftBio!=null?profileDraftBio:Prefs.profileBio(this),
+            InputType.TYPE_CLASS_TEXT);
+        fc.addView(profileBioIn);
+        // ONE Save for every field on this page
+        Button save=primaryBtn(t("✅ Save করুন","✅ Save"));
+        LinearLayout.LayoutParams sp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.setMargins(0,dp(10),0,0); save.setLayoutParams(sp);
+        save.setOnClickListener(v->{
+            Prefs.sp(this).edit()
+                .putString("profile_name",
+                    profileNameIn.getText().toString().trim())
+                .putString("profile_bio",
+                    profileBioIn.getText().toString().trim())
+                .apply();
+            if(profileDraftPhoto!=null){
+                try(FileOutputStream out=new FileOutputStream(
+                        new File(getFilesDir(),"profile.jpg"))){
+                    profileDraftPhoto.compress(
+                        Bitmap.CompressFormat.JPEG,88,out);
+                }catch(Exception ignored){}
+            }else if(profileDraftRemovePhoto){
+                new File(getFilesDir(),"profile.jpg").delete();
+            }
+            profileDraftName=null; profileDraftBio=null;
+            profileDraftPhoto=null; profileDraftRemovePhoto=false;
+            dataChanged();
+            tab=TAB_PROFILE; screen=SCR_MAIN; rebuild();
+            toast(t("Profile Save হয়েছে ✅","Profile saved ✅"));
+        });
+        fc.addView(save);
+        content.addView(fc);
+    }
+    /**
+     * Photo picker opens Photos/Gallery — never the file manager.
+     * Android 13+ Photo Picker first; ACTION_PICK on MediaStore as
+     * the gallery fallback for older versions.
+     */
     void pickProfilePhoto(){
-        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.setType("image/*");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
+        suppressAutoLockOnce=true;
+        captureProfileDraft();
+        Intent i;
+        if(Build.VERSION.SDK_INT>=33){
+            i=new Intent(MediaStore.ACTION_PICK_IMAGES);
+            i.setType("image/*");
+        }else{
+            i=new Intent(Intent.ACTION_PICK,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            i.setType("image/*");
+        }
         try{ startActivityForResult(i,103); }
-        catch(Exception e){ toast(t("Gallery খোলা যায়নি","Could not open gallery")); }
+        catch(Exception e){
+            try{
+                Intent pick=new Intent(Intent.ACTION_PICK,
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+                pick.setType("image/*");
+                startActivityForResult(pick,103);
+            }catch(Exception e2){
+                toast(t("Gallery খোলা যায়নি","Could not open gallery"));
+            }
+        }
     }
     void sendBugReport(){
         String body="\n\n---\nApp: My Social Tracker v"
@@ -1692,12 +2075,255 @@ public class MainActivity extends Activity {
         catch(Exception e){ toast("whyitworks.science@gmail.com"); }
     }
 
+    // ---------- PASSWORD LOCK ----------
+    // Offered after first-install welcome or from Settings only.
+    // Existing installs default to NO lock and are never forced.
+    // Password stored only as salted SHA-256 hash, never plain,
+    // and never included in backups.
+    static final int SCR_LOCK=8,SCR_LOCK_SETUP=9;
+    int lockSetupMode=0; // 0 first install,1 set,2 change,3 remove
+    boolean welcomeFirstInstall=false,pendingWelcomeAdd=false;
+    long pausedAt=0;
+    boolean suppressAutoLockOnce=false;
+
+    boolean lockIsSet(){
+        return !Prefs.sp(this).getString("lock_hash","").isEmpty();
+    }
+    int lockTimeoutMinutes(){
+        return Prefs.sp(this).getInt("lock_timeout_min",0); // 0 = never
+    }
+    String lockTimeoutLabel(){
+        int m=lockTimeoutMinutes();
+        if(m<=0) return t("কখনো নয় (শুধু App খুললে)",
+            "Never (only on app open)");
+        return Prefs.num(this,String.valueOf(m))
+            +t(" মিনিট পর"," minutes");
+    }
+    void pickLockTimeout(){
+        int[] vals={0,1,5,15,30,60};
+        String[] labels=new String[vals.length];
+        labels[0]=t("কখনো নয় (শুধু App খুললে)",
+            "Never (only on app open)");
+        for(int i=1;i<vals.length;i++)
+            labels[i]=Prefs.num(this,String.valueOf(vals[i]))
+                +t(" মিনিট পর Auto-Lock"," min auto-lock");
+        int cur=0;
+        for(int i=0;i<vals.length;i++)
+            if(vals[i]==lockTimeoutMinutes()) cur=i;
+        dlg().setTitle(t("Auto-Lock সময়","Auto-Lock Time"))
+            .setSingleChoiceItems(labels,cur,(d,w)->{
+                Prefs.sp(this).edit()
+                    .putInt("lock_timeout_min",vals[w]).apply();
+                d.dismiss(); rebuild();
+            }).show();
+    }
+    private String hashPassword(String saltHex,String password){
+        try{
+            java.security.MessageDigest md=
+                java.security.MessageDigest.getInstance("SHA-256");
+            byte[] cur=(saltHex+":"+password)
+                .getBytes(StandardCharsets.UTF_8);
+            for(int i=0;i<10000;i++) cur=md.digest(cur);
+            StringBuilder hex=new StringBuilder();
+            for(byte b:cur) hex.append(String.format("%02x",b));
+            return hex.toString();
+        }catch(Exception e){ return ""; }
+    }
+    void saveLockPassword(String password){
+        byte[] salt=new byte[16];
+        new java.security.SecureRandom().nextBytes(salt);
+        StringBuilder sh=new StringBuilder();
+        for(byte b:salt) sh.append(String.format("%02x",b));
+        Prefs.sp(this).edit()
+            .putString("lock_hash",sh+":"+hashPassword(sh.toString(),password))
+            .apply();
+    }
+    boolean checkLockPassword(String password){
+        String stored=Prefs.sp(this).getString("lock_hash","");
+        int i=stored.indexOf(':');
+        if(i<=0) return false;
+        String salt=stored.substring(0,i),hash=stored.substring(i+1);
+        return hash.equals(hashPassword(salt,password));
+    }
+    EditText passwordInput(String hint){
+        EditText e=input(hint,"",InputType.TYPE_CLASS_TEXT
+            |InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
+    }
+    void afterLockSetupDone(){
+        if(lockSetupMode==0){ // first install -> welcome destination
+            if(pendingWelcomeAdd){
+                editingId=-1; formPlatform="Telegram";
+                formCategory=Db.PERSONAL; clearFormDraft();
+                screen=SCR_FORM;
+            }else screen=SCR_MAIN;
+            tab=TAB_HOME;
+        }else{
+            tab=TAB_PROFILE; screen=SCR_MAIN;
+        }
+        rebuild();
+    }
+    void buildLockSetup(LinearLayout content){
+        LinearLayout c=card();
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.addView(tv("🔐",44,pal.gold,false));
+        String title=lockSetupMode==2?t("Password বদলান","Change Password")
+            :lockSetupMode==3?t("Password Lock তুলে দিন","Remove Password Lock")
+            :t("Password Lock বসাবেন?","Set a Password Lock?");
+        TextView tt=tv(title,20,pal.text,true);
+        tt.setGravity(Gravity.CENTER); tt.setPadding(0,dp(8),0,dp(6));
+        c.addView(tt);
+        TextView sub=tv(lockSetupMode==0
+            ?t("চাইলে নিজের Password/PIN বসান — App খুলতে সেটা লাগবে। "
+               +"না চাইলে \"No lock\" চাপুন, পরে Settings থেকেও বসানো যাবে।",
+               "Set your own password/PIN if you like — it will be "
+               +"needed to open the app. Or tap \"No lock\"; you can "
+               +"set it later from Settings.")
+            :lockSetupMode==3
+            ?t("বর্তমান Password দিলে Lock উঠে যাবে।",
+               "Enter your current password to remove the lock.")
+            :t("নিজের পছন্দের Password/PIN বসান (কমপক্ষে ৪ অক্ষর)।",
+               "Choose your own password/PIN (at least 4 characters)."),
+            13,pal.muted,false);
+        sub.setGravity(Gravity.CENTER); c.addView(sub);
+        content.addView(c);
+
+        LinearLayout fc=card();
+        EditText curIn=null,newIn=null,confirmIn=null;
+        if(lockSetupMode==2||lockSetupMode==3){
+            fc.addView(tv(t("বর্তমান Password","Current password"),
+                13,pal.text,true));
+            curIn=passwordInput(t("বর্তমান Password","Current password"));
+            fc.addView(curIn);
+        }
+        if(lockSetupMode!=3){
+            fc.addView(tv(t("নতুন Password / PIN","New password / PIN"),
+                13,pal.text,true));
+            newIn=passwordInput(t("নতুন Password / PIN",
+                "New password / PIN"));
+            fc.addView(newIn);
+            fc.addView(tv(t("আবার লিখুন (Confirm)","Type again (confirm)"),
+                13,pal.text,true));
+            confirmIn=passwordInput(t("আবার লিখুন","Type again"));
+            fc.addView(confirmIn);
+        }
+        TextView err=tv("",13,pal.red,true);
+        fc.addView(err);
+        if(lockSetupMode!=3)
+            fc.addView(tv(t("⚠️ Password ভুলে গেলে ফিরে পাওয়ার কোনো উপায় "
+                +"নেই — App-এ ঢোকা যাবে না। মনে রাখুন বা নিরাপদ জায়গায় "
+                +"লিখে রাখুন।",
+                "⚠️ If you forget the password there is no way to "
+                +"recover it — you will not be able to open the app. "
+                +"Remember it or write it somewhere safe."),
+                12,pal.gold,false));
+        final EditText fCur=curIn,fNew=newIn,fConfirm=confirmIn;
+        Button primary=primaryBtn(lockSetupMode==3
+            ?t("🔓 Lock তুলে দিন","🔓 Remove Lock")
+            :lockSetupMode==2?t("✅ Password বদলান","✅ Change Password")
+            :t("🔐 Password বসান","🔐 Set Password"));
+        LinearLayout.LayoutParams pp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        pp.setMargins(0,dp(14),0,0); primary.setLayoutParams(pp);
+        primary.setOnClickListener(v->{
+            if(fCur!=null&&!checkLockPassword(
+                    fCur.getText().toString())){
+                err.setText(t("❌ বর্তমান Password ভুল।",
+                    "❌ Current password is wrong."));
+                return;
+            }
+            if(lockSetupMode==3){
+                Prefs.sp(this).edit().remove("lock_hash")
+                    .remove("lock_timeout_min").apply();
+                toast(t("Password Lock উঠে গেছে ✅",
+                    "Password lock removed ✅"));
+                afterLockSetupDone();
+                return;
+            }
+            String nw=fNew.getText().toString();
+            if(nw.length()<4){
+                err.setText(t("❌ Password কমপক্ষে ৪ অক্ষরের হতে হবে।",
+                    "❌ Password must be at least 4 characters."));
+                return;
+            }
+            if(!nw.equals(fConfirm.getText().toString())){
+                err.setText(t("❌ দুইবারের Password মিলেনি।",
+                    "❌ The two passwords do not match."));
+                return;
+            }
+            saveLockPassword(nw);
+            toast(t("Password Lock বসানো হয়েছে ✅",
+                "Password lock set ✅"));
+            afterLockSetupDone();
+        });
+        fc.addView(primary);
+        Button secondary=ghostBtn(lockSetupMode==0
+            ?t("No lock — Lock ছাড়াই চলুন","No lock — continue without")
+            :t("বাতিল","Cancel"));
+        LinearLayout.LayoutParams sp2=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp2.setMargins(0,dp(8),0,0); secondary.setLayoutParams(sp2);
+        secondary.setOnClickListener(v->afterLockSetupDone());
+        fc.addView(secondary);
+        content.addView(fc);
+    }
+    void buildLock(LinearLayout content){
+        LinearLayout c=card();
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.setPadding(dp(22),dp(28),dp(22),dp(20));
+        Views.Logo lg=new Views.Logo(this,"Other");
+        lg.setLayoutParams(lp(dp(72),dp(72))); c.addView(lg);
+        TextView tt=tv("My Social Tracker",20,pal.text,true);
+        tt.setGravity(Gravity.CENTER); tt.setPadding(0,dp(14),0,dp(4));
+        c.addView(tt);
+        TextView sub=tv(t("🔐 Password দিন","🔐 Enter your password"),
+            14,pal.muted,false);
+        sub.setGravity(Gravity.CENTER); c.addView(sub);
+        content.addView(c);
+        LinearLayout fc=card();
+        EditText passIn=passwordInput("Password / PIN");
+        fc.addView(passIn);
+        TextView err=tv("",13,pal.red,true);
+        fc.addView(err);
+        Runnable unlock=()->{
+            if(checkLockPassword(passIn.getText().toString())){
+                screen=SCR_MAIN; rebuild();
+                // pending update popup may show now
+                String pending=UpdateChecker.pendingVersion(this);
+                if(!pending.isEmpty()&&!pending.equals(
+                        Prefs.sp(this).getString("dismissed_version","")))
+                    ui.postDelayed(this::showUpdatePopup,600);
+            }else{
+                err.setText(t("❌ Password ভুল — আবার চেষ্টা করুন।",
+                    "❌ Wrong password — try again."));
+                passIn.setText("");
+            }
+        };
+        passIn.setOnEditorActionListener((v,actionId,event)->{
+            unlock.run(); return true;
+        });
+        Button unlockBtn=primaryBtn(t("🔓 Unlock করুন","🔓 Unlock"));
+        LinearLayout.LayoutParams pp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        pp.setMargins(0,dp(10),0,0); unlockBtn.setLayoutParams(pp);
+        unlockBtn.setOnClickListener(v->unlock.run());
+        fc.addView(unlockBtn);
+        TextView warn=tv(t("⚠️ Password ভুলে গেলে ফিরে পাওয়ার উপায় নেই।",
+            "⚠️ A forgotten password cannot be recovered."),
+            12,pal.muted,false);
+        warn.setPadding(0,dp(12),0,0); fc.addView(warn);
+        content.addView(fc);
+    }
+
     // ---------- FEATURES / PRIVACY / DEV ----------
     void buildFeatures(LinearLayout content){
         String[][] feats={
             {"🏠",t("Platform Tab","Platform Tabs"),
              t("Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — প্রতিটি Platform-এর মোট ও আজ/৭ দিন/৩০ দিনের পরিবর্তন।",
                "Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — totals and today/7-day/30-day change per platform.")},
+            {"🔗",t("Link Paste = Auto Fill","Paste Link = Auto Fill"),
+             t("Channel/Profile Link Paste করলেই Platform, Username ও নাম (Public Page-এর Title থেকে) নিজে নিজে বসে যাবে — তারপর শুধু Save। Telegram, X, YouTube, Facebook, Instagram, TikTok ও অন্য Link-এ কাজ করে।",
+               "Paste a channel/profile link and platform, username and name (from the public page title) fill in automatically — then just save. Works for Telegram, X, YouTube, Facebook, Instagram, TikTok and other links.")},
             {"👤💼",t("Personal ও Business","Personal & Business"),
              t("প্রতিটি Account Personal বা Business; Home-এ আলাদা মোট ও Grand Total।",
                "Every account is Personal or Business; separate totals plus grand total on Home.")},
@@ -1722,9 +2348,9 @@ public class MainActivity extends Activity {
             {"🔍",t("Search, Filter, Sort","Search, Filter, Sort"),
              t("নাম/Username/Platform দিয়ে খুঁজুন; Personal/Business Filter; Followers/নাম/Growth অনুযায়ী সাজান।",
                "Search by name/username/platform; Personal/Business filter; sort by followers/name/growth.")},
-            {"💾",t("Backup Export/Import/Share","Backup Export/Import/Share"),
-             t("JSON Backup যেকোনো Folder-এ Save, ফিরিয়ে আনা ও Share; Auto Backup-ও আছে।",
-               "Save JSON backup anywhere, restore it, share it; optional auto backup.")},
+            {"💾",t("সহজ Backup ও Restore","Simple Backup & Restore"),
+             t("একবার Backup Folder বাছুন — Refresh Backup চাপলেই সর্বশেষ Data সেখানে Backup হবে, Data বদলালে নিজে নিজেই হবে। Restore দিয়ে ফিরিয়ে আনুন, ছোট Change Folder অপশনও আছে।",
+               "Choose a backup folder once — Refresh Backup saves the latest data there, and changes back up automatically. Restore brings it back; a small Change Folder option is included.")},
             {"⬆️",t("App Update","App Updates"),
              t("GitHub Release থেকে Update Check, What Is New Popup, Download ও Install — সব App-এর ভেতরেই।",
                "GitHub Releases update check, What Is New popup, download and install in-app.")},
@@ -1734,8 +2360,11 @@ public class MainActivity extends Activity {
              t("Emerald-Gold পরিবারের তিনটি Theme ও ৪টি Accent রঙ।",
                "Three emerald-gold themes and four accent colours.")},
             {"🖼️",t("Profile","Profile"),
-             t("নিজের নাম ও ছবি বসান (শুরুতে ফাঁকা)।",
-               "Set your own name and photo (blank by default).")},
+             t("উপরের Profile Icon-এ চাপলেই Profile; ছোট Edit অপশনে এক পেজে নাম, Bio ও Gallery থেকে ছবি — সব এক Save-এ (শুরুতে ফাঁকা)।",
+               "Tap the profile icon in the top bar; the small Edit option opens one page for name, bio and a gallery photo — all saved with one Save (blank by default).")},
+            {"🔐",t("Password Lock","Password Lock"),
+             t("প্রথমবার Welcome-এর পর নিজের Password/PIN বসানো বা No lock বেছে নেওয়া যায়; পরে Settings থেকে বসানো/বদলানো/তোলা (বর্তমান Password লাগবে) ও Auto-Lock সময় বাছা যায়। Password শুধু Hash হিসেবে থাকে।",
+               "After the first-install welcome, set your own password/PIN or choose No lock; later set/change/remove it from Settings (current password required) and pick an auto-lock time. The password is stored only as a hash.")},
             {"📱",t("Home Widget","Home Widget"),
              t("Home Screen-এ মোট Followers ও আজকের পরিবর্তন; এক চাপে Count যোগ।",
                "Total followers and today's change on your home screen; one-tap add count.")},
@@ -1763,7 +2392,8 @@ public class MainActivity extends Activity {
             +"• Internet ব্যবহার হয় শুধু দুটি কাজে: (১) Telegram/YouTube ইত্যাদির "
             +"Public Page থেকে Follower Count আনা (Login বা Password লাগে না), "
             +"(২) GitHub থেকে App Update আছে কিনা দেখা ও Download করা।\n"
-            +"• Backup File আপনি নিজে যেখানে Save/Share করবেন, সেখানেই যাবে।\n"
+            +"• Backup শুধু আপনার বাছাই করা Folder-এ যাবে।\n"
+            +"• Password Lock বসালে Password শুধু Hash হিসেবে ফোনে থাকে, Backup-এ যায় না।\n"
             +"• App মুছে ফেললে Data-ও মুছে যাবে — তাই মাঝে মাঝে Backup নিন।\n"
             +"• কোনো বিজ্ঞাপন বা Tracking নেই।",
             "My Social Tracker keeps all your data (accounts, follower "
@@ -1773,7 +2403,8 @@ public class MainActivity extends Activity {
             +"from public pages like Telegram/YouTube (no login or "
             +"password), (2) checking GitHub for app updates and "
             +"downloading them.\n"
-            +"• Backup files go only where you save/share them.\n"
+            +"• Backups go only to the folder you choose.\n"
+            +"• If you set a password lock, only its hash stays on the phone; it is never in backups.\n"
             +"• Uninstalling deletes the data — take backups sometimes.\n"
             +"• No ads, no tracking.");
         c.addView(tv(txt,14,pal.text,false));
@@ -1902,6 +2533,7 @@ public class MainActivity extends Activity {
         root.put("backupVersion",1);
         root.put("exportedAt",System.currentTimeMillis());
         root.put("profileName",Prefs.profileName(this));
+        root.put("profileBio",Prefs.profileBio(this));
         JSONArray accs=new JSONArray();
         for(Db.Account a:Db.get(this).accounts()){
             JSONObject o=new JSONObject();
@@ -1922,17 +2554,136 @@ public class MainActivity extends Activity {
         root.put("accounts",accs);
         return root.toString(2);
     }
-    void exportBackup(){
-        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.setType("application/json");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.putExtra(Intent.EXTRA_TITLE,
-            "my-social-tracker-backup-"+Db.today()+".json");
-        try{ startActivityForResult(i,101); }
-        catch(Exception e){ toast(t("File বাছাই খোলা যায়নি",
-            "Could not open file picker")); }
+    // ---------- BACKUP (simple: one folder, Refresh, Restore) ----------
+    static final String BACKUP_FILE="MySocialTracker-backup.json";
+    final Object backupLock=new Object();
+
+    String backupFolderUri(){
+        return Prefs.sp(this).getString("backup_folder_uri","");
     }
-    void importBackupPick(){
+    String backupFolderName(){
+        String uri=backupFolderUri();
+        if(uri.isEmpty()) return "";
+        try{
+            Uri tree=Uri.parse(uri);
+            String docId=DocumentsContract.getTreeDocumentId(tree);
+            Uri docUri=DocumentsContract
+                .buildDocumentUriUsingTree(tree,docId);
+            try(Cursor cur=getContentResolver().query(docUri,
+                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                    null,null,null)){
+                if(cur!=null&&cur.moveToFirst()&&!cur.isNull(0))
+                    return cur.getString(0);
+            }
+            String tail=docId.contains(":")
+                ?docId.substring(docId.indexOf(':')+1):docId;
+            return tail.isEmpty()?docId:tail;
+        }catch(Exception e){ return ""; }
+    }
+    void pickBackupFolder(){
+        suppressAutoLockOnce=true;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+            |Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try{ startActivityForResult(i,101); }
+        catch(Exception e){ toast(t("Folder বাছাই খোলা যায়নি",
+            "Could not open folder picker")); }
+    }
+    /** Find (or create) the backup file inside the chosen folder. */
+    Uri backupFileUri(boolean create) throws Exception{
+        String uriStr=backupFolderUri();
+        if(uriStr.isEmpty()) return null;
+        Uri tree=Uri.parse(uriStr);
+        String treeDocId=DocumentsContract.getTreeDocumentId(tree);
+        Uri children=DocumentsContract
+            .buildChildDocumentsUriUsingTree(tree,treeDocId);
+        try(Cursor cur=getContentResolver().query(children,
+                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                null,null,null)){
+            if(cur!=null) while(cur.moveToNext()){
+                if(BACKUP_FILE.equals(cur.getString(1)))
+                    return DocumentsContract.buildDocumentUriUsingTree(
+                        tree,cur.getString(0));
+            }
+        }
+        if(!create) return null;
+        Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,treeDocId);
+        return DocumentsContract.createDocument(getContentResolver(),
+            parent,"application/json",BACKUP_FILE);
+    }
+    /** Write latest data to the chosen folder. True on success. */
+    boolean writeBackupToFolder(){
+        synchronized(backupLock){
+            try{
+                Uri file=backupFileUri(true);
+                if(file==null) return false;
+                try(OutputStream out=getContentResolver()
+                        .openOutputStream(file,"wt")){
+                    if(out==null) return false;
+                    out.write(buildBackupJson()
+                        .getBytes(StandardCharsets.UTF_8));
+                }
+                Prefs.sp(this).edit()
+                    .putLong("last_backup_at",System.currentTimeMillis())
+                    .apply();
+                return true;
+            }catch(Exception e){ return false; }
+        }
+    }
+    /** Manual Refresh button: re-back up latest data to the folder. */
+    void refreshBackup(){
+        if(backupFolderUri().isEmpty()){
+            toast(t("আগে Backup Folder বাছুন","Choose a backup folder first"));
+            pickBackupFolder();
+            return;
+        }
+        toast(t("Backup হচ্ছে…","Backing up…"));
+        new Thread(()->{
+            boolean ok=writeBackupToFolder();
+            ui.post(()->{
+                if(ok){ rebuild();
+                    toast(t("Backup হয়েছে ✅","Backup done ✅")); }
+                else toast(t("Backup করা যায়নি — Folderটি আছে কিনা দেখুন, "
+                    +"দরকারে Folder বদলান।",
+                    "Backup failed — check the folder, or change it."));
+            });
+        },"backup-refresh").start();
+    }
+    /** Simple auto backup: data changed -> folder copy refreshed. */
+    void autoBackupToFolder(){
+        if(backupFolderUri().isEmpty()) return;
+        new Thread(this::writeBackupToFolder,"backup-auto").start();
+    }
+    void restoreBackup(){
+        if(backupFolderUri().isEmpty()){
+            // no folder yet: let the user point at a backup file
+            pickRestoreFile();
+            return;
+        }
+        new Thread(()->{
+            try{
+                Uri file=backupFileUri(false);
+                if(file==null){
+                    ui.post(()->{
+                        toast(t("এই Folder-এ Backup পাওয়া যায়নি — "
+                            +"File বেছে Restore করুন।",
+                            "No backup in this folder — pick a file."));
+                        pickRestoreFile();
+                    });
+                    return;
+                }
+                String json=readAll(file);
+                ui.post(()->doImport(json));
+            }catch(Exception e){
+                ui.post(()->toast(t("Backup পড়া যায়নি",
+                    "Could not read the backup")));
+            }
+        },"backup-restore").start();
+    }
+    void pickRestoreFile(){
+        suppressAutoLockOnce=true;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.setType("*/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1940,36 +2691,12 @@ public class MainActivity extends Activity {
         catch(Exception e){ toast(t("File বাছাই খোলা যায়নি",
             "Could not open file picker")); }
     }
-    void shareBackup(){
-        new Thread(()->{
-            try{
-                File f=new File(getCacheDir(),
-                    "my-social-tracker-backup-"+Db.today()+".json");
-                try(FileOutputStream o=new FileOutputStream(f)){
-                    o.write(buildBackupJson().getBytes(StandardCharsets.UTF_8));
-                }
-                ui.post(()->{
-                    try{
-                        startActivity(Intent.createChooser(
-                            ShareProvider.shareFileIntent(this,f,
-                                "My Social Tracker Backup"),
-                            t("Backup Share করুন","Share backup")));
-                    }catch(Exception e){
-                        toast(t("Share করা যায়নি","Could not share"));
-                    }
-                });
-            }catch(Exception e){
-                ui.post(()->toast(t("Backup তৈরি করা যায়নি",
-                    "Could not create backup")));
-            }
-        }).start();
-    }
     void doImport(String json){
         try{
             JSONObject root=new JSONObject(json);
             JSONArray accs=root.optJSONArray("accounts");
             if(accs==null) throw new Exception("no accounts");
-            confirm(t("Backup Import করবেন?","Import backup?"),
+            confirm(t("Backup Restore করবেন?","Restore backup?"),
                 t("বর্তমান সব Account ও History বদলে Backup-এর Data আসবে ("
                   ,"Current accounts & history will be replaced (")
                 +accs.length()+t("টি Account)।"," accounts)."),()->{
@@ -1999,14 +2726,16 @@ public class MainActivity extends Activity {
                                 eo.optString("source","manual"));
                         }
                     }
-                    String pn=root.optString("profileName","");
-                    if(!pn.isEmpty()) Prefs.sp(this).edit()
-                        .putString("profile_name",pn).apply();
+                    if(root.has("profileName")) Prefs.sp(this).edit()
+                        .putString("profile_name",
+                            root.optString("profileName",""))
+                        .putString("profile_bio",
+                            root.optString("profileBio","")).apply();
                     dataChanged(); screen=SCR_MAIN; tab=TAB_HOME; rebuild();
-                    toast(t("Backup Import হয়েছে ✅","Backup imported ✅"));
+                    toast(t("Backup Restore হয়েছে ✅","Backup restored ✅"));
                 }catch(Exception e){
-                    toast(t("Import করা যায়নি — File ঠিক আছে কিনা দেখুন।",
-                        "Import failed — check the file."));
+                    toast(t("Restore করা যায়নি — File ঠিক আছে কিনা দেখুন।",
+                        "Restore failed — check the file."));
                 }
             });
         }catch(Exception e){
@@ -2016,31 +2745,71 @@ public class MainActivity extends Activity {
     }
 
     // ---------- UPDATE POPUP ----------
+    /** Bottom popup: version + numbered Bangla changelog + Update/Later. */
     void showUpdatePopup(){
         String ver=UpdateChecker.pendingVersion(this);
-        if(ver.isEmpty()||isFinishing()) return;
-        LinearLayout box=col(); box.setPadding(dp(20),dp(6),dp(20),dp(4));
-        box.addView(tv(t("নতুন Version v","New version v")+ver
-            +t(" পাওয়া গেছে!"," is available!"),16,pal.text,true));
-        box.addView(tv(t("বর্তমান Version v","Current version v")
+        if(ver.isEmpty()||isFinishing()||screen==SCR_LOCK) return;
+        LinearLayout box=col();
+        box.setBackground(roundBg(pal.surface,22,pal.gold));
+        box.setPadding(dp(20),dp(18),dp(20),dp(16));
+        box.addView(tv("⬆️ My Social Tracker v"+ver,18,pal.text,true));
+        box.addView(tv(t("নতুন Version পাওয়া গেছে! বর্তমান Version v",
+                "A new version is available! Current version v")
             +UpdateChecker.currentVersion(this),12,pal.muted,false));
-        box.addView(spacer(10));
-        box.addView(tv("What Is New In This Version",14,pal.gold,true));
+        box.addView(spacer(12));
+        box.addView(tv("What Is New In This Version",15,pal.gold,true));
+        LinearLayout itemsBox=col();
         List<String> items=UpdateChecker.changelogItems(this);
         if(items.isEmpty())
-            box.addView(tv(t("• নতুন উন্নতি ও Bug Fix",
-                "• Improvements and bug fixes"),13,pal.text,false));
-        else for(String item:items){
+            itemsBox.addView(tv(t("১. নতুন উন্নতি ও Bug Fix",
+                "1. Improvements and bug fixes"),13,pal.text,false));
+        else for(int i=0;i<items.size();i++){
+            String item=items.get(i);
+            // numbered list even if the stored line lost its number
+            if(!item.matches("^\\d+[.)].*")
+                    &&!item.matches("^[০-৯]+[.)].*"))
+                item=(bn?Prefs.num(this,String.valueOf(i+1))
+                        :String.valueOf(i+1))+". "+item;
             TextView v=tv(item,13,pal.text,false);
-            v.setPadding(0,dp(3),0,dp(3)); box.addView(v);
+            v.setPadding(0,dp(3),0,dp(3)); itemsBox.addView(v);
         }
-        ScrollView sv=new ScrollView(this); sv.addView(box);
-        dlg().setTitle("⬆️ My Social Tracker v"+ver)
-            .setView(sv)
-            .setPositiveButton(t("Update করুন","Update"),(d,w)->downloadUpdate())
-            .setNegativeButton(t("পরে","Later"),(d,w)->
-                Prefs.sp(this).edit().putString("dismissed_version",ver).apply())
-            .show();
+        ScrollView sv=new ScrollView(this);
+        sv.addView(itemsBox);
+        sv.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(220)));
+        box.addView(sv);
+        final AlertDialog[] holder=new AlertDialog[1];
+        LinearLayout acts=row(); acts.setPadding(0,dp(14),0,0);
+        Button later=ghostBtn(t("পরে","Later"));
+        later.setOnClickListener(v->{
+            Prefs.sp(this).edit()
+                .putString("dismissed_version",ver).apply();
+            if(holder[0]!=null) holder[0].dismiss();
+        });
+        acts.addView(later,lpW(1f));
+        View gap=new View(this); gap.setLayoutParams(lp(dp(10),1));
+        acts.addView(gap);
+        Button update=primaryBtn(t("⬆️ Update করুন","⬆️ Update"));
+        update.setOnClickListener(v->{
+            if(holder[0]!=null) holder[0].dismiss();
+            downloadUpdate();
+        });
+        acts.addView(update,lpW(1f));
+        box.addView(acts);
+        AlertDialog dialog=dlg().setView(box).create();
+        holder[0]=dialog;
+        dialog.show();
+        // anchor to the bottom of the screen, full width
+        if(dialog.getWindow()!=null){
+            android.view.Window w=dialog.getWindow();
+            w.setBackgroundDrawable(new android.graphics.drawable
+                .ColorDrawable(Color.TRANSPARENT));
+            android.view.WindowManager.LayoutParams lp=w.getAttributes();
+            lp.gravity=Gravity.BOTTOM;
+            lp.width=ViewGroup.LayoutParams.MATCH_PARENT;
+            lp.y=dp(10);
+            w.setAttributes(lp);
+        }
     }
     void downloadUpdate(){
         LinearLayout box=col(); box.setPadding(dp(20),dp(10),dp(20),dp(6));
@@ -2079,20 +2848,23 @@ public class MainActivity extends Activity {
         super.onActivityResult(req,res,data);
         if(res!=RESULT_OK||data==null||data.getData()==null) return;
         Uri uri=data.getData();
-        if(req==101){ // export
+        if(req==101){ // backup folder chosen -> back up right away
+            try{
+                getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }catch(Exception ignored){}
+            Prefs.sp(this).edit()
+                .putString("backup_folder_uri",uri.toString()).apply();
             new Thread(()->{
-                try(OutputStream out=getContentResolver()
-                        .openOutputStream(uri)){
-                    out.write(buildBackupJson()
-                        .getBytes(StandardCharsets.UTF_8));
-                    ui.post(()->toast(t("Backup Save হয়েছে ✅",
-                        "Backup saved ✅")));
-                }catch(Exception e){
-                    ui.post(()->toast(t("Backup Save করা যায়নি",
-                        "Could not save backup")));
-                }
-            }).start();
-        }else if(req==102){ // import
+                boolean ok=writeBackupToFolder();
+                ui.post(()->{ rebuild();
+                    toast(ok?t("Folder বাছাই হয়েছে, Backup-ও হয়েছে ✅",
+                               "Folder chosen and backed up ✅")
+                            :t("Folder বাছাই হয়েছে — Refresh Backup চাপুন।",
+                               "Folder chosen — tap Refresh Backup.")); });
+            },"backup-folder").start();
+        }else if(req==102){ // restore from a picked file
             new Thread(()->{
                 try{
                     String json=readAll(uri);
@@ -2102,7 +2874,7 @@ public class MainActivity extends Activity {
                         "Could not read file")));
                 }
             }).start();
-        }else if(req==103){ // profile photo
+        }else if(req==103){ // profile photo from Gallery (staged)
             new Thread(()->{
                 try{
                     Bitmap bm;
@@ -2117,12 +2889,14 @@ public class MainActivity extends Activity {
                     Bitmap small=Bitmap.createScaledBitmap(bm,
                         Math.max(1,(int)(bm.getWidth()*scale)),
                         Math.max(1,(int)(bm.getHeight()*scale)),true);
-                    try(FileOutputStream out=new FileOutputStream(
-                            new File(getFilesDir(),"profile.jpg"))){
-                        small.compress(Bitmap.CompressFormat.JPEG,88,out);
-                    }
-                    ui.post(()->{ rebuild();
-                        toast(t("ছবি বসানো হয়েছে ✅","Photo set ✅")); });
+                    ui.post(()->{
+                        // staged only — written on the one Save tap
+                        profileDraftPhoto=small;
+                        profileDraftRemovePhoto=false;
+                        if(screen==SCR_PROFILE_EDIT) rebuild();
+                        toast(t("ছবি বাছাই হয়েছে — Save চাপলেই বসবে ✅",
+                            "Photo chosen — tap Save to apply ✅"));
+                    });
                 }catch(Exception e){
                     ui.post(()->toast(t("ছবি বসানো যায়নি",
                         "Could not set photo")));
@@ -2158,12 +2932,14 @@ public class MainActivity extends Activity {
             {"⟳",
              t("Count নিজে নিজেই আসবে",
                "Counts update themselves"),
-             t("Telegram ও YouTube-এর Public Count Login বা API Key ছাড়াই "
+             t("Channel-এর Link Paste করলেই Platform, Username ও নাম নিজে "
+               +"নিজে বসে যাবে। Telegram ও YouTube-এর Public Count Login বা API Key ছাড়াই "
                +"Auto আসবে। বাকি Platform-এ Auto চেষ্টা হবে, না হলে হাতে "
                +"বসাতে পারবেন — কোনো ভুয়া সংখ্যা দেখানো হবে না। "
                +"Background-এ নির্দিষ্ট সময় পরপর Check হবে, Count বদলালে "
                +"Notification পাবেন।",
-               "Telegram and YouTube public counts fetch automatically — "
+               "Paste a channel link and platform, username and name "
+               +"fill in automatically. Telegram and YouTube public counts fetch automatically — "
                +"no login or API key. Other platforms are tried honestly "
                +"with manual fallback; no fake numbers. Background checks "
                +"run on your schedule and notify you when counts change.")},
@@ -2280,6 +3056,14 @@ public class MainActivity extends Activity {
     void finishWelcome(boolean addAccount){
         Prefs.sp(this).edit().putBoolean("welcome_seen",true).apply();
         welcomePage=0;
+        if(welcomeFirstInstall&&!lockIsSet()){
+            // first install: offer password lock or "No lock"
+            welcomeFirstInstall=false;
+            pendingWelcomeAdd=addAccount;
+            lockSetupMode=0; screen=SCR_LOCK_SETUP; rebuild();
+            return;
+        }
+        welcomeFirstInstall=false;
         if(addAccount){
             editingId=-1; formPlatform="Telegram";
             formCategory=Db.PERSONAL; clearFormDraft(); screen=SCR_FORM;

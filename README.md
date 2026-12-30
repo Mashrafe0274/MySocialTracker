@@ -4,7 +4,7 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 1.0 (versionCode 1)
+- **Version:** 1.1 (versionCode 2)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
@@ -15,6 +15,9 @@ Track করার Android App।
   TikTok / Other): প্রতিটির মোট, আজ / ৭ দিন / ৩০ দিনের পরিবর্তন
 - Personal ও Business Category, আলাদা মোট + Grand Total
 - Unlimited Account যোগ/Edit/Delete (Undo সহ), Platform Logo Canvas-এ আঁকা
+- **Link Autofill:** Channel/Profile Link Paste করলেই Platform, Username ও
+  নাম (Public Page Title থেকে, না পেলে Username থেকে অনুমান) নিজে নিজে
+  বসে যায় — Telegram/X/YouTube/Facebook/Instagram/TikTok/Other; তারপর Save
 - **Auto Fetch:** Telegram (`t.me/s/<username>`) ও YouTube Public Page থেকে
   Login/API Key ছাড়াই Count; X/Facebook/Instagram/TikTok-এ চেষ্টা হয়,
   Login/API লাগলে সৎভাবে জানিয়ে Manual Entry-তে পাঠায় — ভুয়া সংখ্যা নয়।
@@ -27,12 +30,25 @@ Track করার Android App।
 - Account ও মোট Line Graph, Goal Progress, পরের Milestone
   (100, 500, 1K, 5K, 10K…), গড় Growth থেকে Goal-এর আনুমানিক দিন
 - Best Grower, বড় বাড়া/কমা ও পুরনো Count-এর Alert, Search/Filter/Sort
-- JSON Backup Export (SAF) / Import / Share + Auto Backup
+- **সহজ Backup:** একবার Folder বাছুন — Refresh Backup বোতামে সর্বশেষ
+  Data সেখানে Backup, Data বদলালে Auto Backup, Restore দিয়ে ফিরিয়ে আনা,
+  ছোট Change Folder অপশন (জটিল Custom Backup অপশন নেই)
 - GitHub Releases Update: `Mashrafe0274/MySocialTracker`,
-  Asset `MySocialTracker.apk`, MSC1 Encoded Changelog Popup,
-  Notification, Manual Check + Auto Toggle (Repo না থাকলে ভদ্রভাবে জানায়)
-- প্রথমবার Welcome Intro Pages (Profile থেকে আবার দেখা যায়)
-- Profile (নাম/ছবি, শুরুতে ফাঁকা), Developer Info, Privacy Policy,
+  Asset `MySocialTracker.apk`, প্রায় ১৫ মিনিট পরপর Check, প্রতি Version-এ
+  একবার Notification, নিচ থেকে "What Is New In This Version" Popup
+  (নম্বর দেওয়া বাংলা Changelog, GitHub-এ MSC1 Encoded — পাঠযোগ্য নয়),
+  Update/Later, App-এর ভেতরেই Progressসহ Download (GitHub-এ Redirect নয়),
+  Package/Version/Signature/Size যাচাই করে Install Prompt,
+  Manual Check + Auto Toggle, Offline-এ নীরব
+- প্রথমবার Welcome Intro Pages (Profile থেকে আবার দেখা যায়), তারপর
+  Password/PIN Lock বসানো বা "No lock" বেছে নেওয়া; পুরনো Install-এ
+  জোর করা হয় না (Default No Lock), Settings থেকে বসানো/বদলানো/তোলা
+  (বর্তমান Password লাগবে), Auto-Lock সময় (না বসালে কখনো নয়),
+  Password শুধু Salted Hash হিসেবে থাকে, ভুল Password-এ Error
+- উপরের Bar-এ Profile Icon (চাপলেই Profile); Profile-এ ছোট Edit অপশন —
+  এক পেজে নাম/Bio/Gallery থেকে ছবি (Photo Picker, File Manager নয়),
+  সব এক Save-এ; শুরুতে সব ফাঁকা, কোনো Personal Example নেই
+- Developer Info, Privacy Policy,
   Bug Report (whyitworks.science@gmail.com), সব Feature পেজ
 - Home Widget: মোট Followers + আজকের পরিবর্তন, এক চাপে Count যোগ
 - সব Data ফোনেই (Offline); Internet শুধু Public Count ও Update-এর জন্য

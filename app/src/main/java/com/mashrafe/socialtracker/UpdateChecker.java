@@ -121,13 +121,14 @@ public class UpdateChecker {
                 String tag=rel.optString("tag_name","");
                 String ver=tag.replaceFirst("(?i)^v","");
                 String body=rel.optString("body","");
-                String apkUrl="",digest="";
+                String apkUrl="",digest=""; long apkSize=0;
                 JSONArray assets=rel.optJSONArray("assets");
                 if(assets!=null) for(int i=0;i<assets.length();i++){
                     JSONObject a=assets.optJSONObject(i);
                     if(a!=null&&ASSET.equals(a.optString("name"))){
                         apkUrl=a.optString("browser_download_url","");
                         digest=a.optString("digest","");
+                        apkSize=a.optLong("size",0);
                     }
                 }
                 if(apkUrl.isEmpty()&&!tag.isEmpty())
@@ -142,6 +143,7 @@ public class UpdateChecker {
                         .putString("pending_changelog",body)
                         .putString("pending_apk_url",apkUrl)
                         .putString("pending_digest",digest)
+                        .putLong("pending_size",apkSize)
                         .apply();
                     status="update";
                     msg=(bn?"নতুন Version ":"New version ")+ver
@@ -223,6 +225,14 @@ public class UpdateChecker {
     private static String verify(Context app,File apk){
         boolean bn=Prefs.bn(app);
         try{
+            // exact size from the GitHub release asset
+            long expectedSize=Prefs.sp(app).getLong("pending_size",0);
+            if(expectedSize>0&&apk.length()!=expectedSize)
+                return bn?"Download করা File-এর Size মিলেনি। আবার চেষ্টা করুন।"
+                         :"Downloaded file size does not match. Try again.";
+            if(apk.length()<10000)
+                return bn?"Download করা File ঠিক নেই। আবার চেষ্টা করুন।"
+                         :"Downloaded file looks incomplete. Try again.";
             // SHA-256 digest from GitHub when provided ("sha256:...")
             String digest=Prefs.sp(app).getString("pending_digest","");
             if(digest.startsWith("sha256:")){
@@ -251,9 +261,16 @@ public class UpdateChecker {
                 :cur.versionCode;
             if(newCode<=curCode)
                 return bn?"এই Version নতুন নয়।":"This version is not newer.";
+            // versionName must match the release tag we offered
+            String pending=pendingVersion(app);
+            if(!pending.isEmpty()&&info.versionName!=null
+                    &&cmpVersion(info.versionName,pending)!=0)
+                return bn?"Update-এর Version মিলেনি — Install করা হবে না।"
+                         :"Update version does not match the release.";
             // Same signer required for in-place update.
             java.util.Set<String> a=certHashes(info),b=certHashes(cur);
-            if(!a.isEmpty()&&!b.isEmpty()&&java.util.Collections.disjoint(a,b))
+            if(a.isEmpty()||b.isEmpty()
+                    ||java.util.Collections.disjoint(a,b))
                 return bn?"Update-এর Signature মিলেনি — Install করা যাবে না।"
                          :"Update signature does not match — cannot install.";
             return null;

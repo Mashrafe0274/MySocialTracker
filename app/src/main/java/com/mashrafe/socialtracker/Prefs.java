@@ -32,6 +32,9 @@ public class Prefs {
     public static String profileName(Context c){
         return sp(c).getString("profile_name","");
     }
+    public static String profileBio(Context c){
+        return sp(c).getString("profile_bio","");
+    }
 
     // ---------- formatting ----------
     private static final String[] BN_DIGITS={"০","১","২","৩","৪","৫","৬","৭","৮","৯"};
