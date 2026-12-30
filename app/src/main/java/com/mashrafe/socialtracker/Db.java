@@ -22,7 +22,7 @@ public class Db extends SQLiteOpenHelper {
         if(inst==null) inst=new Db(c.getApplicationContext());
         return inst;
     }
-    private Db(Context c){ super(c,"social.db",null,1); }
+    private Db(Context c){ super(c,"social.db",null,2); }
 
     public static final String[] PLATFORMS=
         {"Telegram","X","YouTube","Facebook","Instagram","TikTok","Other"};
@@ -30,7 +30,7 @@ public class Db extends SQLiteOpenHelper {
 
     public static class Account{
         public long id; public String platform="",name="",username="",
-            category=PERSONAL,lastSource="";
+            category=PERSONAL,lastSource="",imageUrl="";
         public long goal=0,lastUpdated=0,created=0;
         public int autoFetch=1;
     }
@@ -42,13 +42,17 @@ public class Db extends SQLiteOpenHelper {
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
             +"platform TEXT,name TEXT,username TEXT,category TEXT,goal INTEGER,"
-            +"autoFetch INTEGER,lastUpdated INTEGER,lastSource TEXT,created INTEGER)");
+            +"autoFetch INTEGER,lastUpdated INTEGER,lastSource TEXT,created INTEGER,imageUrl TEXT)");
         db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,"
             +"accountId INTEGER,date TEXT,count INTEGER,source TEXT,created INTEGER,"
             +"UNIQUE(accountId,date))");
         db.execSQL("CREATE INDEX idx_entries_acc ON entries(accountId,date)");
     }
-    @Override public void onUpgrade(SQLiteDatabase db,int o,int n){}
+    @Override public void onUpgrade(SQLiteDatabase db,int o,int n){
+        // v2: profile picture URL from link autofill
+        try{ db.execSQL("ALTER TABLE accounts ADD COLUMN imageUrl TEXT"); }
+        catch(Exception ignored){}
+    }
 
     // ---------- dates ----------
     public static String today(){ return fmt(System.currentTimeMillis()); }
@@ -82,6 +86,7 @@ public class Db extends SQLiteOpenHelper {
         v.put("username",a.username); v.put("category",a.category);
         v.put("goal",a.goal); v.put("autoFetch",a.autoFetch);
         v.put("lastUpdated",a.lastUpdated); v.put("lastSource",a.lastSource);
+        v.put("imageUrl",a.imageUrl==null?"":a.imageUrl);
         return v;
     }
     public synchronized void deleteAccount(long id){
@@ -134,6 +139,8 @@ public class Db extends SQLiteOpenHelper {
         a.lastUpdated=c.getLong(c.getColumnIndexOrThrow("lastUpdated"));
         a.lastSource=nz(c.getString(c.getColumnIndexOrThrow("lastSource")));
         a.created=c.getLong(c.getColumnIndexOrThrow("created"));
+        int iu=c.getColumnIndex("imageUrl");
+        a.imageUrl=iu>=0?nz(c.getString(iu)):"";
         return a;
     }
     static String nz(String s){ return s==null?"":s; }

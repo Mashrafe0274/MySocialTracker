@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.1 — manual + public auto-fetch follower tracking
+ * My Social Tracker v1.2 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
         }
         rebuild();
         handleIntent(getIntent());
+        repairAccountsOnce();
         // Pending update popup (once per version per dismissal).
         String pending=UpdateChecker.pendingVersion(this);
         if(screen!=8&&screen!=6&&!pending.isEmpty()&&!pending.equals(
@@ -160,6 +161,43 @@ public class MainActivity extends Activity {
                     >lockTimeoutMinutes()*60000L)
             screen=SCR_LOCK;
         if(root!=null) rebuild();
+    }
+    static boolean repairDone=false;
+    /** Once per app open: accounts saved with a guessed name or no
+     *  picture (or no count yet) are repaired from the real public
+     *  page in the background — exact name, picture and count. */
+    void repairAccountsOnce(){
+        if(repairDone) return; repairDone=true;
+        new Thread(()->{
+            boolean changed=false;
+            for(Db.Account a:Db.get(this).accounts()){
+                String h=Fetcher.handle(a.platform,a.username);
+                if(h.isEmpty()||!Fetcher.attemptable(a.platform)) continue;
+                boolean guessName=a.name.equals(Fetcher.prettyName(h));
+                boolean noPic=a.imageUrl==null||a.imageUrl.isEmpty();
+                boolean noCount=Db.get(this).entries(a.id).isEmpty();
+                if(!guessName&&!noPic&&!noCount) continue;
+                Fetcher.LinkInfo li=new Fetcher.LinkInfo();
+                li.isLink=true; li.platform=a.platform; li.username=h;
+                li.url="";
+                Fetcher.fetchLinkInfo(li);
+                boolean ch=false;
+                if(guessName&&!li.name.isEmpty()){ a.name=li.name; ch=true; }
+                if(noPic&&!li.imageUrl.isEmpty()){
+                    a.imageUrl=li.imageUrl; ch=true;
+                }
+                if(ch){ Db.get(this).updateAccount(a); changed=true; }
+                if(noCount&&li.count>=0){
+                    Db.get(this).upsertEntry(a.id,Db.today(),li.count,"auto");
+                    a.lastUpdated=System.currentTimeMillis();
+                    a.lastSource=a.platform+" public page"
+                        +(li.countApprox?" (approx)":"");
+                    Db.get(this).updateAccount(a);
+                    changed=true;
+                }
+            }
+            if(changed) ui.post(()->{ dataChanged(); rebuild(); });
+        },"repair-accounts").start();
     }
     void handleIntent(Intent i){
         if(screen!=8&&i!=null&&i.getBooleanExtra(SocialWidget.EXTRA_ADD_COUNT,false)){
@@ -606,8 +644,7 @@ public class MainActivity extends Activity {
             LinearLayout c=card();
             c.addView(tv(t("🏆 সেরা Growth","🏆 Best Grower"),14,pal.gold,true));
             LinearLayout r=row(); r.setPadding(0,dp(6),0,0);
-            Views.Logo lg=new Views.Logo(this,best.platform);
-            lg.setLayoutParams(lp(dp(36),dp(36))); r.addView(lg);
+            r.addView(accountAvatar(best,36));
             LinearLayout mid=col(); mid.setPadding(dp(10),0,0,0);
             mid.addView(tv(best.name,15,pal.text,true));
             mid.addView(tv(best.platform+" • "+Prefs.fmt(this,Db.current(es(best))),
@@ -778,11 +815,48 @@ public class MainActivity extends Activity {
             return Long.compare(Db.current(es(y)),Db.current(es(x)));
         });
     }
+    // profile-picture cache (link autofill imageUrl)
+    static final Map<String,Bitmap> avatarCache=new HashMap<>();
+    /** Circular profile picture over the platform logo; logo shows
+     *  until/unless the picture downloads. */
+    View accountAvatar(Db.Account a,int sizeDp){
+        FrameLayout f=new FrameLayout(this);
+        f.setLayoutParams(lp(dp(sizeDp),dp(sizeDp)));
+        Views.Logo lg=new Views.Logo(this,a.platform);
+        lg.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));
+        f.addView(lg);
+        if(a.imageUrl!=null&&a.imageUrl.startsWith("http")){
+            ImageView iv=new ImageView(this);
+            iv.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setClipToOutline(true);
+            iv.setOutlineProvider(new ViewOutlineProvider(){
+                @Override public void getOutline(View v,Outline o){
+                    o.setOval(0,0,v.getWidth(),v.getHeight());
+                }});
+            iv.setTag(a.imageUrl);
+            Bitmap cached=avatarCache.get(a.imageUrl);
+            if(cached!=null) iv.setImageBitmap(cached);
+            else new Thread(()->{
+                Bitmap bm=Fetcher.fetchBitmap(a.imageUrl);
+                if(bm!=null){
+                    avatarCache.put(a.imageUrl,bm);
+                    ui.post(()->{ if(a.imageUrl.equals(iv.getTag()))
+                        iv.setImageBitmap(bm); });
+                }
+            },"avatar").start();
+            f.addView(iv);
+        }
+        return f;
+    }
     View accountRow(Db.Account a){
         LinearLayout c=card();
         LinearLayout r=row();
-        Views.Logo lg=new Views.Logo(this,a.platform);
-        lg.setLayoutParams(lp(dp(46),dp(46))); r.addView(lg);
+        r.addView(accountAvatar(a,46));
         LinearLayout mid=col(); mid.setPadding(dp(12),0,dp(6),0);
         LinearLayout nameRow=row();
         nameRow.addView(tv(a.name,15,pal.text,true));
@@ -1015,8 +1089,7 @@ public class MainActivity extends Activity {
         long cur=Db.current(e);
         LinearLayout hero=card();
         LinearLayout r=row();
-        Views.Logo lg=new Views.Logo(this,a.platform);
-        lg.setLayoutParams(lp(dp(58),dp(58))); r.addView(lg);
+        r.addView(accountAvatar(a,58));
         LinearLayout mid=col(); mid.setPadding(dp(12),0,0,0);
         LinearLayout nameRow=row();
         nameRow.addView(tv(a.name,19,pal.text,true));
@@ -1215,6 +1288,9 @@ public class MainActivity extends Activity {
     // live form widgets (autofill updates them in place, no rebuild)
     EditText formLinkIn,formNameIn,formUserIn;
     TextView formStatusTv;
+    ImageView formPreviewIv;
+    String formImageUrl=""; long formFetchedCount=-1;
+    boolean formCountApprox=false;
     final Map<String,LinearLayout> formPlatformCells=new HashMap<>();
     String lastAutoLink="",lastAutoName="",lastAutoUser="";
     final Runnable formAutofillRun=()->{
@@ -1271,12 +1347,15 @@ public class MainActivity extends Activity {
                 "Name filled from username — check and save."));
             return;
         }
-        formStatus(t("🔎 Link থেকে নাম আনা হচ্ছে…",
-            "🔎 Fetching the name from the link…"));
+        formStatus(t("🔎 Link থেকে নাম, ছবি ও Count আনা হচ্ছে…",
+            "🔎 Fetching name, picture and count from the link…"));
         final String linkAtStart=raw;
         final boolean canReplaceName=nameReplaceable;
         new Thread(()->{
-            String real=Fetcher.fetchPublicName(li);
+            Fetcher.fetchLinkInfo(li);
+            String real=li.name;
+            Bitmap pic=li.imageUrl.isEmpty()?null
+                :Fetcher.fetchBitmap(li.imageUrl);
             ui.post(()->{
                 if(formLinkIn==null||screen!=SCR_FORM) return;
                 if(!linkAtStart.equals(
@@ -1296,13 +1375,32 @@ public class MainActivity extends Activity {
                         lastAutoName=real;
                     }
                 }
+                if(!li.imageUrl.isEmpty()){
+                    formImageUrl=li.imageUrl;
+                    if(pic!=null){
+                        avatarCache.put(li.imageUrl,pic);
+                        if(formPreviewIv!=null)
+                            formPreviewIv.setImageBitmap(pic);
+                    }
+                }
+                if(li.count>=0){
+                    formFetchedCount=li.count;
+                    formCountApprox=li.countApprox;
+                }
                 boolean hasName=!formNameIn.getText().toString()
                     .trim().isEmpty();
+                String extra=(pic!=null
+                        ?t(" • ছবি এসেছে"," • picture found"):"")
+                    +(li.count>=0
+                        ?t(" • Count "," • count ")
+                            +Prefs.fmt(this,li.count)
+                            +(li.countApprox?t(" (আনুমানিক)"," (approx)"):"")
+                        :"");
                 formStatus(hasName
-                    ?t("✅ "+formPlatform+" • Username ও নাম বসানো হয়েছে — "
-                        +"দেখে Save করুন।",
-                       "✅ "+formPlatform+" • username and name filled — "
-                        +"check and save.")
+                    ?t("✅ "+formPlatform+" • নাম ও Username বসানো হয়েছে"
+                        +extra+" — দেখে Save করুন।",
+                       "✅ "+formPlatform+" • name and username filled"
+                        +extra+" — check and save.")
                     :t("ℹ️ "+formPlatform+" বোঝা গেছে, কিন্তু নাম আনা যায়নি "
                         +"(Login লাগতে পারে) — নামটা লিখে Save করুন।",
                        "ℹ️ "+formPlatform+" detected, but the name could "
@@ -1319,17 +1417,25 @@ public class MainActivity extends Activity {
         // 1) link first — paste and everything else fills itself
         c.addView(tv(t("🔗 Channel / Profile Link","🔗 Channel / Profile Link"),
             14,pal.gold,true));
-        c.addView(tv(t("Link Paste করলেই Platform, Username ও নাম নিজে নিজে "
-                +"বসে যাবে। তারপর শুধু Save করুন।",
-                "Paste a link and platform, username and name fill in "
-                +"automatically. Then just save."),
+        c.addView(tv(t("Link Paste করলেই Platform, নাম, Profile ছবি, "
+                +"Username ও Count নিজে নিজে বসে যাবে। তারপর শুধু Save করুন।",
+                "Paste a link and platform, name, profile picture, "
+                +"username and count fill in automatically. Then just save."),
             12,pal.muted,false));
+        c.addView(tv(t("যেমন: https://t.me/username  •  "
+                +"https://www.youtube.com/@username  •  "
+                +"https://x.com/username",
+                "Example: https://t.me/username  •  "
+                +"https://www.youtube.com/@username  •  "
+                +"https://x.com/username"),
+            11,pal.muted,false));
         String existingLink="";
         if(existing!=null){
             String u=existing.username==null?"":existing.username.trim();
             existingLink=u.startsWith("http")?u:"";
         }
-        formLinkIn=input(t("Link Paste করুন…","Paste link here…"),
+        formLinkIn=input(t("Link Paste করুন — যেমন https://t.me/username",
+                "Paste link — e.g. https://t.me/username"),
             draftVal("link",existingLink),
             InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         formLinkIn.setId(9000); c.addView(formLinkIn);
@@ -1343,9 +1449,40 @@ public class MainActivity extends Activity {
         });
         linkRow.addView(fetchBtn,lpW(1f));
         c.addView(linkRow);
-        formStatusTv=tv("",12,pal.green,false);
-        formStatusTv.setPadding(0,dp(6),0,0);
-        c.addView(formStatusTv);
+        LinearLayout previewRow=row();
+        previewRow.setPadding(0,dp(8),0,0);
+        formPreviewIv=new ImageView(this);
+        formPreviewIv.setLayoutParams(lp(dp(56),dp(56)));
+        formPreviewIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        formPreviewIv.setClipToOutline(true);
+        formPreviewIv.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View v,Outline o){
+                o.setOval(0,0,v.getWidth(),v.getHeight());
+            }});
+        formPreviewIv.setBackground(roundBg(pal.surface2,28,pal.border));
+        if(existing!=null&&existing.imageUrl!=null
+                &&existing.imageUrl.startsWith("http")){
+            formImageUrl=draftVal("imageUrl",existing.imageUrl);
+            Bitmap cached=avatarCache.get(formImageUrl);
+            if(cached!=null) formPreviewIv.setImageBitmap(cached);
+            else{
+                final String iu=formImageUrl;
+                new Thread(()->{
+                    Bitmap bm=Fetcher.fetchBitmap(iu);
+                    if(bm!=null){ avatarCache.put(iu,bm);
+                        ui.post(()->{ if(formPreviewIv!=null
+                            &&iu.equals(formImageUrl))
+                            formPreviewIv.setImageBitmap(bm); }); }
+                },"form-avatar").start();
+            }
+        }else formImageUrl=draftVal("imageUrl","");
+        previewRow.addView(formPreviewIv);
+        formStatusTv=tv(t("Link দিলে এখানে Profile ছবি দেখা যাবে।",
+                "The profile picture will appear here."),
+            12,pal.green,false);
+        formStatusTv.setPadding(dp(12),0,0,0);
+        previewRow.addView(formStatusTv,lpW(1f));
+        c.addView(previewRow);
         // paste detection: autofill shortly after the link settles
         formLinkIn.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int n){}
@@ -1419,6 +1556,21 @@ public class MainActivity extends Activity {
             InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         formUserIn.setId(9002); c.addView(formUserIn);
         final EditText nameIn=formNameIn, userIn=formUserIn;
+        formUserIn.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int n){}
+            public void onTextChanged(CharSequence s,int a,int b,int n){}
+            public void afterTextChanged(Editable s){
+                String v=s.toString().trim();
+                if(v.contains("://")||v.startsWith("t.me/")
+                        ||v.startsWith("www.")){
+                    if(!v.equals(formLinkIn.getText().toString().trim())){
+                        formLinkIn.setText(v);
+                        ui.removeCallbacks(formAutofillRun);
+                        ui.postDelayed(formAutofillRun,400);
+                    }
+                }
+            }
+        });
 
         c.addView(tv(t("Category","Category"),13,pal.text,true));
         LinearLayout catRow=row(); catRow.setPadding(0,dp(4),0,dp(8));
@@ -1495,16 +1647,27 @@ public class MainActivity extends Activity {
             a.platform=formPlatform; a.name=name;
             a.username=username.isEmpty()&&!link.isEmpty()?link:username;
             a.category=formCategory;
+            a.imageUrl=formImageUrl==null?"":formImageUrl;
             a.goal=parseLong(goalIn.getText().toString());
             a.autoFetch=autoSw.isChecked()?1:0;
             clearFormDraft();
             if(existing==null){
                 a.id=Db.get(this).addAccount(a);
                 long init=fInit==null?-1:parseLong(fInit.getText().toString());
-                if(init>=0&&!fInit.getText().toString().trim().isEmpty()){
+                boolean manualInit=init>=0&&fInit!=null
+                    &&!fInit.getText().toString().trim().isEmpty();
+                if(manualInit){
                     Db.get(this).upsertEntry(a.id,Db.today(),init,"manual");
                     a.lastUpdated=System.currentTimeMillis();
                     a.lastSource="Manual";
+                    Db.get(this).updateAccount(a);
+                }else if(formFetchedCount>=0){
+                    // count that came with the link — never start at 0
+                    Db.get(this).upsertEntry(a.id,Db.today(),
+                        formFetchedCount,"auto");
+                    a.lastUpdated=System.currentTimeMillis();
+                    a.lastSource=a.platform+" public page"
+                        +(formCountApprox?" (approx)":"");
                     Db.get(this).updateAccount(a);
                 }
                 dataChanged();
@@ -1551,6 +1714,7 @@ public class MainActivity extends Activity {
             if(v instanceof EditText)
                 formDraft.put(keys[i],((EditText)v).getText().toString());
         }
+        formDraft.put("imageUrl",formImageUrl==null?"":formImageUrl);
     }
     String draftVal(String key,String fallback){
         String v=formDraft.get(key);
@@ -1559,6 +1723,7 @@ public class MainActivity extends Activity {
     void clearFormDraft(){
         formDraft.clear();
         lastAutoLink=""; lastAutoName=""; lastAutoUser="";
+        formImageUrl=""; formFetchedCount=-1; formCountApprox=false;
     }
     long parseLong(String s){
         try{ return Long.parseLong(s.trim().replace(",","")
@@ -2322,7 +2487,7 @@ public class MainActivity extends Activity {
              t("Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — প্রতিটি Platform-এর মোট ও আজ/৭ দিন/৩০ দিনের পরিবর্তন।",
                "Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — totals and today/7-day/30-day change per platform.")},
             {"🔗",t("Link Paste = Auto Fill","Paste Link = Auto Fill"),
-             t("Channel/Profile Link Paste করলেই Platform, Username ও নাম (Public Page-এর Title থেকে) নিজে নিজে বসে যাবে — তারপর শুধু Save। Telegram, X, YouTube, Facebook, Instagram, TikTok ও অন্য Link-এ কাজ করে।",
+             t("Channel/Profile Link Paste করলেই আসল নাম, Profile ছবি, Platform, Username ও Count নিজে নিজে বসে যাবে — তারপর শুধু Save। Telegram, X, YouTube, Facebook, Instagram, TikTok ও অন্য Link-এ কাজ করে (Login-বন্ধ Page-এ নাম/Count হাতে বসাতে হতে পারে)।",
                "Paste a channel/profile link and platform, username and name (from the public page title) fill in automatically — then just save. Works for Telegram, X, YouTube, Facebook, Instagram, TikTok and other links.")},
             {"👤💼",t("Personal ও Business","Personal & Business"),
              t("প্রতিটি Account Personal বা Business; Home-এ আলাদা মোট ও Grand Total।",
@@ -2492,6 +2657,25 @@ public class MainActivity extends Activity {
             List<String> lines=new ArrayList<>();
             int done=0;
             for(Db.Account a:targets){
+                // exact name + picture repair alongside the count
+                String hh=Fetcher.handle(a.platform,a.username);
+                if(!hh.isEmpty()&&(a.imageUrl==null||a.imageUrl.isEmpty()
+                        ||a.name.equals(Fetcher.prettyName(hh)))){
+                    Fetcher.LinkInfo li=new Fetcher.LinkInfo();
+                    li.isLink=true; li.platform=a.platform;
+                    li.username=hh; li.url="";
+                    Fetcher.fetchLinkInfo(li);
+                    boolean ch=false;
+                    if(!li.name.isEmpty()
+                            &&a.name.equals(Fetcher.prettyName(hh))){
+                        a.name=li.name; ch=true;
+                    }
+                    if((a.imageUrl==null||a.imageUrl.isEmpty())
+                            &&!li.imageUrl.isEmpty()){
+                        a.imageUrl=li.imageUrl; ch=true;
+                    }
+                    if(ch) Db.get(this).updateAccount(a);
+                }
                 Fetcher.Result r=Fetcher.fetch(a);
                 if(r.ok){
                     long delta=Fetcher.apply(this,a,r);
@@ -2541,6 +2725,7 @@ public class MainActivity extends Activity {
             o.put("username",a.username); o.put("category",a.category);
             o.put("goal",a.goal); o.put("autoFetch",a.autoFetch);
             o.put("lastUpdated",a.lastUpdated); o.put("lastSource",a.lastSource);
+            o.put("imageUrl",a.imageUrl==null?"":a.imageUrl);
             JSONArray esArr=new JSONArray();
             for(Db.Entry e:Db.get(this).entries(a.id)){
                 JSONObject eo=new JSONObject();
@@ -2714,6 +2899,7 @@ public class MainActivity extends Activity {
                         a.autoFetch=o.optInt("autoFetch",1);
                         a.lastUpdated=o.optLong("lastUpdated",0);
                         a.lastSource=o.optString("lastSource","");
+                        a.imageUrl=o.optString("imageUrl","");
                         a.id=Db.get(this).addAccount(a);
                         JSONArray esArr=o.optJSONArray("entries");
                         if(esArr!=null) for(int j=0;j<esArr.length();j++){
@@ -2932,7 +3118,7 @@ public class MainActivity extends Activity {
             {"⟳",
              t("Count নিজে নিজেই আসবে",
                "Counts update themselves"),
-             t("Channel-এর Link Paste করলেই Platform, Username ও নাম নিজে "
+             t("Channel-এর Link Paste করলেই আসল নাম, ছবি, Platform, Username ও Count নিজে "
                +"নিজে বসে যাবে। Telegram ও YouTube-এর Public Count Login বা API Key ছাড়াই "
                +"Auto আসবে। বাকি Platform-এ Auto চেষ্টা হবে, না হলে হাতে "
                +"বসাতে পারবেন — কোনো ভুয়া সংখ্যা দেখানো হবে না। "

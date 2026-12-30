@@ -47,8 +47,25 @@ public class UpdateChecker {
             .getPackageInfo(c.getPackageName(),0).versionName; }
         catch(Exception e){ return "1.0"; }
     }
+    /** Pending update version, or "" if none. A pending version
+     *  that is not newer than the installed one is STALE (the user
+     *  already installed it) — clear it and report none, so the
+     *  popup never offers the same version again. */
     public static String pendingVersion(Context c){
-        return Prefs.sp(c).getString("pending_version","");
+        String v=Prefs.sp(c).getString("pending_version","");
+        if(v.isEmpty()) return "";
+        if(cmpVersion(v,currentVersion(c))<=0){
+            clearPending(c);
+            return "";
+        }
+        return v;
+    }
+    public static void clearPending(Context c){
+        Prefs.sp(c).edit()
+            .remove("pending_version").remove("pending_changelog")
+            .remove("pending_apk_url").remove("pending_digest")
+            .remove("pending_size")
+            .apply();
     }
     public static List<String> changelogItems(Context c){
         List<String> out=new ArrayList<>();
@@ -119,7 +136,10 @@ public class UpdateChecker {
                 }
                 JSONObject rel=new JSONObject(sb.toString());
                 String tag=rel.optString("tag_name","");
-                String ver=tag.replaceFirst("(?i)^v","");
+                // extract the version number itself ("v1.2" -> "1.2")
+                Matcher vm=Pattern.compile("(\\d+(?:\\.\\d+)*)")
+                    .matcher(tag);
+                String ver=vm.find()?vm.group(1):"";
                 String body=rel.optString("body","");
                 String apkUrl="",digest=""; long apkSize=0;
                 JSONArray assets=rel.optJSONArray("assets");
@@ -157,8 +177,7 @@ public class UpdateChecker {
                             "My Social Tracker "+ver,msg);
                     }
                 }else{
-                    Prefs.sp(app).edit().remove("pending_version")
-                        .remove("pending_changelog").apply();
+                    clearPending(app);
                     status="latest";
                     msg=bn?"আপনি সর্বশেষ Version ব্যবহার করছেন (v"
                             +currentVersion(app)+")।"
@@ -188,6 +207,15 @@ public class UpdateChecker {
         new Thread(()->{
             boolean bn=Prefs.bn(app);
             try{
+                // never download a version that is not newer
+                if(pendingVersion(app).isEmpty()){
+                    if(cb!=null) cb.onDone(null,bn
+                        ?"আপনি সর্বশেষ Version ব্যবহার করছেন (v"
+                            +currentVersion(app)+")।"
+                        :"You are already on the latest version (v"
+                            +currentVersion(app)+").");
+                    return;
+                }
                 String url=Prefs.sp(app).getString("pending_apk_url","");
                 if(url.isEmpty()) throw new Exception("no download url");
                 File dir=new File(app.getFilesDir(),"updates");
