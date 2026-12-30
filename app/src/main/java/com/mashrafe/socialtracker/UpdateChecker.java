@@ -103,94 +103,127 @@ public class UpdateChecker {
         return 0;
     }
 
-    /** Background check. manual=true -> always report via callback. */
+    /** Background check. manual=true -> always report via callback.
+     *  GitHub API first; if it fails for ANY reason (rate-limit 403,
+     *  timeout, blocked api.github.com) fall back to the plain
+     *  github.com/releases/latest redirect, which needs no API quota.
+     *  Only if both fail is it reported as an internet error. */
     public static void check(Context ctx,boolean manual,Callback cb){
         final Context app=ctx.getApplicationContext();
         new Thread(()->{
-            String status="error",msg="";
             boolean bn=Prefs.bn(app);
-            try{
-                HttpURLConnection con=(HttpURLConnection)new URL(
-                    "https://api.github.com/repos/"+OWNER+"/"+REPO
-                    +"/releases/latest").openConnection();
-                con.setConnectTimeout(12000); con.setReadTimeout(15000);
-                con.setRequestProperty("Accept","application/vnd.github+json");
-                con.setRequestProperty("User-Agent","MySocialTracker");
-                int code=con.getResponseCode();
-                if(code==404){
-                    msg=bn?"Update এখনো প্রকাশ হয়নি (GitHub repo/release পাওয়া যায়নি)।"
-                          :"No update published yet (GitHub repo/release not found).";
-                    finish(app,manual,cb,"error",msg); return;
-                }
-                if(code==403||code==429){
-                    msg=bn?"GitHub এই মুহূর্তে Update চেক সীমিত করেছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।"
-                          :"GitHub is rate-limiting update checks. Try again later.";
-                    finish(app,manual,cb,"error",msg); return;
-                }
-                if(code<200||code>=300) throw new Exception("HTTP "+code);
-                StringBuilder sb=new StringBuilder();
-                try(BufferedReader br=new BufferedReader(new InputStreamReader(
-                        con.getInputStream(),StandardCharsets.UTF_8))){
-                    char[] buf=new char[8192]; int n;
-                    while((n=br.read(buf))!=-1) sb.append(buf,0,n);
-                }
-                JSONObject rel=new JSONObject(sb.toString());
-                String tag=rel.optString("tag_name","");
-                // extract the version number itself ("v1.2" -> "1.2")
-                Matcher vm=Pattern.compile("(\\d+(?:\\.\\d+)*)")
-                    .matcher(tag);
-                String ver=vm.find()?vm.group(1):"";
-                String body=rel.optString("body","");
-                String apkUrl="",digest=""; long apkSize=0;
-                JSONArray assets=rel.optJSONArray("assets");
-                if(assets!=null) for(int i=0;i<assets.length();i++){
-                    JSONObject a=assets.optJSONObject(i);
-                    if(a!=null&&ASSET.equals(a.optString("name"))){
-                        apkUrl=a.optString("browser_download_url","");
-                        digest=a.optString("digest","");
-                        apkSize=a.optLong("size",0);
-                    }
-                }
-                if(apkUrl.isEmpty()&&!tag.isEmpty())
-                    apkUrl="https://github.com/"+OWNER+"/"+REPO
-                        +"/releases/download/"+Uri.encode(tag)+"/"+ASSET;
-                Prefs.sp(app).edit()
-                    .putLong("last_update_check",System.currentTimeMillis())
-                    .apply();
-                if(!ver.isEmpty()&&cmpVersion(ver,currentVersion(app))>0){
-                    Prefs.sp(app).edit()
-                        .putString("pending_version",ver)
-                        .putString("pending_changelog",body)
-                        .putString("pending_apk_url",apkUrl)
-                        .putString("pending_digest",digest)
-                        .putLong("pending_size",apkSize)
-                        .apply();
-                    status="update";
-                    msg=(bn?"নতুন Version ":"New version ")+ver
-                        +(bn?" পাওয়া গেছে!":" available!");
-                    // Notify once per version (background checks).
-                    if(!manual&&!ver.equals(
-                            Prefs.sp(app).getString("notified_version",""))){
-                        Prefs.sp(app).edit()
-                            .putString("notified_version",ver).apply();
-                        Prefs.notify(app,Prefs.CH_UPDATES,7401,
-                            "My Social Tracker "+ver,msg);
-                    }
-                }else{
-                    clearPending(app);
-                    status="latest";
-                    msg=bn?"আপনি সর্বশেষ Version ব্যবহার করছেন (v"
-                            +currentVersion(app)+")।"
-                          :"You are on the latest version (v"
-                            +currentVersion(app)+").";
-                }
-            }catch(Exception e){
-                msg=bn?"Update চেক করা যায়নি — Internet চালু আছে কিনা দেখে আবার চেষ্টা করুন।"
-                      :"Could not check for updates — check your internet and try again.";
-                status="error";
-            }
-            finish(app,manual,cb,status,msg);
+            if(checkViaApi(app,manual,cb,bn)) return;
+            if(checkViaRedirect(app,manual,cb,bn)) return;
+            finish(app,manual,cb,"error",bn
+                ?"Update চেক করা যায়নি — Internet চালু আছে কিনা দেখে আবার চেষ্টা করুন।"
+                :"Could not check for updates — check your internet and try again.");
         },"update-check").start();
+    }
+    private static boolean checkViaApi(Context app,boolean manual,
+                                       Callback cb,boolean bn){
+        try{
+            HttpURLConnection con=(HttpURLConnection)new URL(
+                "https://api.github.com/repos/"+OWNER+"/"+REPO
+                +"/releases/latest").openConnection();
+            con.setConnectTimeout(10000); con.setReadTimeout(12000);
+            con.setRequestProperty("Accept","application/vnd.github+json");
+            con.setRequestProperty("User-Agent","MySocialTracker");
+            int code=con.getResponseCode();
+            if(code<200||code>=300) return false; // 403 rate-limit etc.
+            StringBuilder sb=new StringBuilder();
+            try(BufferedReader br=new BufferedReader(new InputStreamReader(
+                    con.getInputStream(),StandardCharsets.UTF_8))){
+                char[] buf=new char[8192]; int n;
+                while((n=br.read(buf))!=-1) sb.append(buf,0,n);
+            }
+            JSONObject rel=new JSONObject(sb.toString());
+            String tag=rel.optString("tag_name","");
+            Matcher vm=Pattern.compile("(\\d+(?:\\.\\d+)*)").matcher(tag);
+            String ver=vm.find()?vm.group(1):"";
+            if(ver.isEmpty()) return false;
+            String apkUrl="",digest=""; long apkSize=0;
+            JSONArray assets=rel.optJSONArray("assets");
+            if(assets!=null) for(int i=0;i<assets.length();i++){
+                JSONObject a=assets.optJSONObject(i);
+                if(a!=null&&ASSET.equals(a.optString("name"))){
+                    apkUrl=a.optString("browser_download_url","");
+                    digest=a.optString("digest","");
+                    apkSize=a.optLong("size",0);
+                }
+            }
+            if(apkUrl.isEmpty())
+                apkUrl="https://github.com/"+OWNER+"/"+REPO
+                    +"/releases/download/"+Uri.encode(tag)+"/"+ASSET;
+            finishWithVersion(app,manual,cb,bn,ver,
+                rel.optString("body",""),apkUrl,digest,apkSize);
+            return true;
+        }catch(Exception e){ return false; }
+    }
+    private static boolean checkViaRedirect(Context app,boolean manual,
+                                            Callback cb,boolean bn){
+        try{
+            HttpURLConnection con=(HttpURLConnection)new URL(
+                "https://github.com/"+OWNER+"/"+REPO+"/releases/latest")
+                .openConnection();
+            con.setConnectTimeout(10000); con.setReadTimeout(12000);
+            con.setInstanceFollowRedirects(false);
+            con.setRequestProperty("User-Agent","MySocialTracker");
+            int code=con.getResponseCode();
+            String loc=con.getHeaderField("Location");
+            if(loc==null||code<300||code>=400) return false;
+            Matcher tm=Pattern.compile("/releases/tag/([^/?#]+)").matcher(loc);
+            if(!tm.find()) return false;
+            String tag=Uri.decode(tm.group(1));
+            Matcher vm=Pattern.compile("(\\d+(?:\\.\\d+)*)").matcher(tag);
+            String ver=vm.find()?vm.group(1):"";
+            if(ver.isEmpty()) return false;
+            String apkUrl="https://github.com/"+OWNER+"/"+REPO
+                +"/releases/download/"+Uri.encode(tag)+"/"+ASSET;
+            // changelog body is not on the redirect path; popup falls
+            // back to its generic line, download still verifies
+            // package + version + signature before installing.
+            finishWithVersion(app,manual,cb,bn,ver,"",apkUrl,"",0);
+            return true;
+        }catch(Exception e){ return false; }
+    }
+    private static void finishWithVersion(Context app,boolean manual,
+            Callback cb,boolean bn,String ver,String body,String apkUrl,
+            String digest,long apkSize){
+        Prefs.sp(app).edit()
+            .putLong("last_update_check",System.currentTimeMillis()).apply();
+        String status,msg;
+        if(cmpVersion(ver,currentVersion(app))>0){
+            // keep an earlier API-fetched changelog for same version
+            String oldBody=ver.equals(Prefs.sp(app)
+                .getString("pending_version",""))
+                ?Prefs.sp(app).getString("pending_changelog",""):"";
+            Prefs.sp(app).edit()
+                .putString("pending_version",ver)
+                .putString("pending_changelog",
+                    body.isEmpty()?oldBody:body)
+                .putString("pending_apk_url",apkUrl)
+                .putString("pending_digest",digest)
+                .putLong("pending_size",apkSize)
+                .apply();
+            status="update";
+            msg=(bn?"নতুন Version ":"New version ")+ver
+                +(bn?" পাওয়া গেছে!":" available!");
+            if(!manual&&!ver.equals(
+                    Prefs.sp(app).getString("notified_version",""))){
+                Prefs.sp(app).edit()
+                    .putString("notified_version",ver).apply();
+                Prefs.notify(app,Prefs.CH_UPDATES,7401,
+                    "My Social Tracker "+ver,msg);
+            }
+        }else{
+            clearPending(app);
+            status="latest";
+            msg=bn?"আপনি সর্বশেষ Version ব্যবহার করছেন (v"
+                    +currentVersion(app)+")।"
+                  :"You are on the latest version (v"
+                    +currentVersion(app)+").";
+        }
+        finish(app,manual,cb,status,msg);
     }
     private static void finish(Context app,boolean manual,Callback cb,
                                String status,String msg){

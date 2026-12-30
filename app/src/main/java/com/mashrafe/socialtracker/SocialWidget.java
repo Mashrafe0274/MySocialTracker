@@ -55,6 +55,20 @@ public class SocialWidget extends AppWidgetProvider {
                     v.setTextViewText(R.id.widget_change,
                         (bn?"আজ ":"Today ")+ch);
                     v.setTextViewText(R.id.widget_add,"+ Count");
+                    // widget follows the chosen theme + accent colour
+                    String th=Prefs.theme(app);
+                    int[] accents={0xFF0E7A4A,0xFFB8912A,0xFF0E9594,0xFFD97706};
+                    int accent=accents[Math.max(0,Math.min(3,
+                        Prefs.accent(app)))];
+                    boolean light="light".equals(th);
+                    v.setInt(R.id.widget_root,"setBackgroundColor",
+                        light?0xFFF4F7EC:"mid".equals(th)?0xFF1A5C3A:0xFF0A2E1F);
+                    v.setTextColor(R.id.widget_title,accent);
+                    v.setTextColor(R.id.widget_total,
+                        light?0xFF123524:0xFFFFF8E7);
+                    v.setTextColor(R.id.widget_change,
+                        light?0xFF5C6B4A:0xFFC9BFA3);
+                    v.setInt(R.id.widget_add,"setBackgroundColor",accent);
                     Intent open=new Intent(app,MainActivity.class);
                     open.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
                         |Intent.FLAG_ACTIVITY_SINGLE_TOP);

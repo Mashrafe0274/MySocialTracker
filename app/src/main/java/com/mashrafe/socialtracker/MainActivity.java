@@ -81,16 +81,34 @@ public class MainActivity extends Activity {
             pal.text=0xFF123524; pal.muted=0xFF5C6B4A; pal.gold=0xFF9A7B12;
             pal.green=0xFF0E7A4A; pal.red=0xFFC62828; pal.border=0xFFD5E3C8;
         }else if("mid".equals(th)){
-            pal.bg=0xFF17452F; pal.surface=0xFF206040; pal.surface2=0xFF2A7052;
-            pal.text=0xFFFFFDF2; pal.muted=0xFFD8E8C8; pal.gold=0xFFF0D27A;
-            pal.green=0xFF5CE08F; pal.red=0xFFFF8A80; pal.border=0xFF3A8562;
+            // clearly lighter/brighter than Dark so the change is obvious
+            pal.bg=0xFF1A5C3A; pal.surface=0xFF25734B; pal.surface2=0xFF2F8A5E;
+            pal.text=0xFFFFFDF2; pal.muted=0xFFE2F0D8; pal.gold=0xFFF0D27A;
+            pal.green=0xFF7DFFB0; pal.red=0xFFFF9E94; pal.border=0xFF46A173;
         }else{ // dark emerald
             pal.bg=0xFF02140C; pal.surface=0xFF0A2E1F; pal.surface2=0xFF0F3D29;
             pal.text=0xFFFFF8E7; pal.muted=0xFFC9BFA3; pal.gold=0xFFE8C766;
             pal.green=0xFF2FBF71; pal.red=0xFFFF6B6B; pal.border=0xFF1E5C3F;
         }
         pal.accent=ACCENTS[Math.max(0,Math.min(3,Prefs.accent(this)))];
-        pal.accentDark=pal.accent;
+        pal.accentDark=blend(pal.accent,0xFF000000,0.35f);
+        // Accent must be visible on EVERY screen, not only buttons:
+        // tint backgrounds/cards/borders toward it and use a readable
+        // accent shade for headings/links/selected states (pal.gold
+        // is the heading/link colour used across all screens).
+        boolean light="light".equals(th);
+        pal.bg=blend(pal.bg,pal.accent,light?0.07f:0.12f);
+        pal.surface=blend(pal.surface,pal.accent,light?0.05f:0.10f);
+        pal.surface2=blend(pal.surface2,pal.accent,light?0.10f:0.16f);
+        pal.border=blend(pal.border,pal.accent,0.55f);
+        pal.gold=light?blend(pal.accent,0xFF000000,0.18f)
+                      :blend(pal.accent,0xFFFFFFFF,0.45f);
+    }
+    static int blend(int a,int b,float f){
+        int r=Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*f);
+        int g=Math.round(Color.green(a)+(Color.green(b)-Color.green(a))*f);
+        int bl=Math.round(Color.blue(a)+(Color.blue(b)-Color.blue(a))*f);
+        return Color.rgb(r,g,bl);
     }
     String t(String bnText,String enText){ return bn?bnText:enText; }
 
@@ -548,7 +566,7 @@ public class MainActivity extends Activity {
     }
     Views.Chart chartView(List<long[]> pts,int heightDp){
         Views.Chart ch=new Views.Chart(this);
-        ch.lineColor=pal.accent==ACCENTS[1]?pal.gold:pal.green;
+        ch.lineColor=pal.gold;
         ch.textColor=pal.muted;
         ch.gridColor="light".equals(Prefs.theme(this))?0x22000000:0x33FFFFFF;
         ch.emptyText=t("Graph-এর জন্য অন্তত ২ দিনের Count লাগবে",
@@ -598,15 +616,13 @@ public class MainActivity extends Activity {
         LinearLayout hero=card();
         GradientDrawable hg=new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            "light".equals(Prefs.theme(this))
-                ?new int[]{0xFF0E7A4A,0xFF07301E}
-                :new int[]{0xFF0F5132,0xFF02140C});
+            new int[]{pal.accent,pal.accentDark});
         hg.setCornerRadius(dp(18)); hg.setStroke(dp(1),pal.gold);
         hero.setBackground(hg);
         String heroTitle="All".equals(platformTab)
             ?t("মোট Followers (সব Platform)","Grand Total Followers")
             :platformTab+" "+t("মোট","Total");
-        hero.addView(tv(heroTitle,13,0xFFE8C766,true));
+        hero.addView(tv(heroTitle,13,blend(pal.accent,0xFFFFFFFF,0.65f),true));
         hero.addView(tv(Prefs.fmt(this,totalOf(list)),36,Color.WHITE,true));
         long tc=changeSum(list,0);
         TextView todayTv=tv(t("আজ ","Today ")+changeText(tc),15,
@@ -1863,6 +1879,9 @@ public class MainActivity extends Activity {
         if(sub!=null&&!sub.isEmpty()) mid.addView(tv(sub,12,pal.muted,false));
         r.addView(mid,lpW(1f));
         Switch sw=new Switch(this); sw.setChecked(checked);
+        sw.setThumbTintList(android.content.res.ColorStateList.valueOf(pal.accent));
+        sw.setTrackTintList(android.content.res.ColorStateList.valueOf(
+            blend(pal.surface2,pal.accent,0.45f)));
         sw.setOnCheckedChangeListener((b,v)->onChange.accept(v));
         r.addView(sw);
         r.setClickable(true);
@@ -1910,23 +1929,10 @@ public class MainActivity extends Activity {
                         d.dismiss(); rebuild(); SocialWidget.updateAll(this);
                     }).show();
             }));
-        ac.addView(settingRow("🌓",t("Theme","Theme"),themeLabel(),()->{
-            String[] opts={t("🌑 Dark (Emerald)","🌑 Dark (Emerald)"),
-                t("🌿 Mid (Emerald)","🌿 Mid (Emerald)"),
-                t("☀️ Light (Emerald-Gold)","☀️ Light (Emerald-Gold)")};
-            String[] vals={"dark","mid","light"};
-            int cur=java.util.Arrays.asList(vals).indexOf(Prefs.theme(this));
-            dlg().setTitle("Theme").setSingleChoiceItems(opts,Math.max(0,cur),
-                (d,w)->{ Prefs.sp(this).edit().putString("theme",vals[w]).apply();
-                    d.dismiss(); rebuild(); }).show();
-        }));
+        ac.addView(settingRow("🌓",t("Theme","Theme"),themeLabel(),
+            this::pickTheme));
         ac.addView(settingRow("✨",t("Accent রঙ","Accent Colour"),
-            ACCENT_NAMES[Prefs.accent(this)],()->{
-                dlg().setTitle(t("Accent রঙ","Accent Colour"))
-                    .setSingleChoiceItems(ACCENT_NAMES,Prefs.accent(this),
-                        (d,w)->{ Prefs.sp(this).edit().putInt("accent",w).apply();
-                            d.dismiss(); rebuild(); }).show();
-            }));
+            ACCENT_NAMES[Prefs.accent(this)],this::pickAccent));
         content.addView(ac);
 
         // auto refresh + update
@@ -2048,6 +2054,57 @@ public class MainActivity extends Activity {
             "Version "+UpdateChecker.currentVersion(this),()->
                 toast("My Social Tracker v"+UpdateChecker.currentVersion(this))));
         content.addView(oc);
+    }
+    /** Colour picker with real swatches; tapping applies at once to
+     *  every screen (full rebuild) and confirms with a toast. */
+    void pickTheme(){
+        String[] labels={t("🌑 Dark","🌑 Dark"),t("🌿 Mid","🌿 Mid"),
+            t("☀️ Light","☀️ Light")};
+        String[] vals={"dark","mid","light"};
+        int[] swatches={0xFF02140C,0xFF1A5C3A,0xFFF4F7EC};
+        int cur=Math.max(0,java.util.Arrays.asList(vals)
+            .indexOf(Prefs.theme(this)));
+        LinearLayout box=col(); box.setPadding(dp(8),dp(6),dp(8),dp(6));
+        AlertDialog[] holder=new AlertDialog[1];
+        for(int i=0;i<labels.length;i++){
+            final int idx=i;
+            box.addView(swatchRow(labels[i],swatches[i],i==cur,()->{
+                Prefs.sp(this).edit().putString("theme",vals[idx]).apply();
+                if(holder[0]!=null) holder[0].dismiss();
+                rebuild(); SocialWidget.updateAll(this);
+                toast(t("Theme: ","Theme: ")+labels[idx]);
+            }));
+        }
+        holder[0]=dlg().setTitle("Theme").setView(box).show();
+    }
+    void pickAccent(){
+        LinearLayout box=col(); box.setPadding(dp(8),dp(6),dp(8),dp(6));
+        AlertDialog[] holder=new AlertDialog[1];
+        for(int i=0;i<ACCENT_NAMES.length;i++){
+            final int idx=i;
+            box.addView(swatchRow(ACCENT_NAMES[i],ACCENTS[i],
+                i==Prefs.accent(this),()->{
+                Prefs.sp(this).edit().putInt("accent",idx).apply();
+                if(holder[0]!=null) holder[0].dismiss();
+                rebuild(); SocialWidget.updateAll(this);
+                toast(t("Accent রঙ: ","Accent colour: ")+ACCENT_NAMES[idx]);
+            }));
+        }
+        holder[0]=dlg().setTitle(t("Accent রঙ","Accent Colour"))
+            .setView(box).show();
+    }
+    View swatchRow(String label,int color,boolean selected,Runnable onTap){
+        LinearLayout r=row(); r.setPadding(dp(12),dp(12),dp(12),dp(12));
+        View dot=new View(this);
+        dot.setBackground(roundBg(color,16,selected?pal.gold:pal.border));
+        r.addView(dot,lp(dp(32),dp(32)));
+        TextView lb=tv(label,15,pal.text,selected);
+        lb.setPadding(dp(14),0,0,0); r.addView(lb,lpW(1f));
+        if(selected) r.addView(tv("✓",18,pal.gold,true));
+        if(selected) r.setBackground(roundBg(pal.surface2,14,pal.gold));
+        r.setClickable(true);
+        r.setOnClickListener(v->onTap.run());
+        return r;
     }
     String themeLabel(){
         switch(Prefs.theme(this)){
@@ -2671,6 +2728,8 @@ public class MainActivity extends Activity {
         ProgressBar pb=new ProgressBar(this,null,
             android.R.attr.progressBarStyleHorizontal);
         pb.setMax(targets.size()); pb.setProgress(0);
+        pb.setProgressTintList(android.content.res.ColorStateList
+            .valueOf(pal.accent));
         box.addView(pb);
         TextView status=tv(t("Public Page থেকে Count আনা হচ্ছে…",
             "Fetching counts from public pages…"),13,pal.muted,false);
@@ -3027,7 +3086,10 @@ public class MainActivity extends Activity {
         LinearLayout box=col(); box.setPadding(dp(20),dp(10),dp(20),dp(6));
         ProgressBar pb=new ProgressBar(this,null,
             android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100); box.addView(pb);
+        pb.setMax(100);
+        pb.setProgressTintList(android.content.res.ColorStateList
+            .valueOf(pal.accent));
+        box.addView(pb);
         TextView status=tv(t("Download হচ্ছে… ০%","Downloading… 0%"),
             13,pal.muted,false);
         status.setPadding(0,dp(10),0,0); box.addView(status);
