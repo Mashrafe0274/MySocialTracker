@@ -23,6 +23,8 @@ public class Receivers {
             final Context app=c.getApplicationContext();
             new Thread(()->{
                 try{
+                    Fetcher.useXPublicApi=Prefs.sp(app)
+                        .getBoolean("x_public_api",true);
                     List<String> changes=Fetcher.refreshAll(app,null);
                     Prefs.sp(app).edit()
                         .putLong("last_bg_refresh",System.currentTimeMillis())

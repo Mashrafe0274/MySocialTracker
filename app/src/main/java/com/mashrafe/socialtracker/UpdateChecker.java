@@ -109,14 +109,20 @@ public class UpdateChecker {
      *  github.com/releases/latest redirect, which needs no API quota.
      *  Only if both fail is it reported as an internet error. */
     public static void check(Context ctx,boolean manual,Callback cb){
+        if(!CHECKING.compareAndSet(false,true)){
+            if(manual&&cb!=null) cb.onResult("error",Prefs.bn(ctx)
+                ?"Update চেক চলছে…":"Update check already running…");
+            return;
+        }
         final Context app=ctx.getApplicationContext();
-        new Thread(()->{
+        new Thread(()->{ try{
             boolean bn=Prefs.bn(app);
             if(checkViaApi(app,manual,cb,bn)) return;
             if(checkViaRedirect(app,manual,cb,bn)) return;
             finish(app,manual,cb,"error",bn
                 ?"Update চেক করা যায়নি — Internet চালু আছে কিনা দেখে আবার চেষ্টা করুন।"
                 :"Could not check for updates — check your internet and try again.");
+            }finally{ CHECKING.set(false); }
         },"update-check").start();
     }
     private static boolean checkViaApi(Context app,boolean manual,
@@ -233,12 +239,31 @@ public class UpdateChecker {
     public interface DownloadCb{
         void onProgress(int pct); void onDone(File apk,String error);
     }
+    private static volatile HttpURLConnection activeDownload;
+    private static volatile boolean downloadCancelled;
+    private static final java.util.concurrent.atomic.AtomicBoolean
+        DOWNLOADING=new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.atomic.AtomicBoolean
+        CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** Cancel an in-flight update download; partial file is removed. */
+    public static void cancelDownload(){
+        downloadCancelled=true;
+        HttpURLConnection c=activeDownload;
+        if(c!=null) try{ c.disconnect(); }catch(Exception ignored){}
+    }
     /** Download pending APK with progress; verify zip + package +
      *  version + signing certificate matches installed app. */
     public static void download(Context ctx,DownloadCb cb){
+        if(!DOWNLOADING.compareAndSet(false,true)){
+            if(cb!=null) cb.onDone(null,Prefs.bn(ctx)
+                ?"Download চলছে…":"Download already running…");
+            return;
+        }
+        downloadCancelled=false;
         final Context app=ctx.getApplicationContext();
         new Thread(()->{
             boolean bn=Prefs.bn(app);
+            File outFile=null;
             try{
                 // never download a version that is not newer
                 if(pendingVersion(app).isEmpty()){
@@ -253,12 +278,13 @@ public class UpdateChecker {
                 if(url.isEmpty()) throw new Exception("no download url");
                 File dir=new File(app.getFilesDir(),"updates");
                 if(!dir.exists()) dir.mkdirs();
-                File out=new File(dir,ASSET);
+                File out=new File(dir,ASSET); outFile=out;
                 HttpURLConnection con=(HttpURLConnection)
                     new URL(url).openConnection();
                 con.setConnectTimeout(15000); con.setReadTimeout(60000);
                 con.setInstanceFollowRedirects(true);
                 con.setRequestProperty("User-Agent","MySocialTracker");
+                activeDownload=con;
                 if(con.getResponseCode()<200||con.getResponseCode()>=300)
                     throw new Exception("HTTP "+con.getResponseCode());
                 long total=con.getContentLengthLong(),done=0;
@@ -266,6 +292,8 @@ public class UpdateChecker {
                     FileOutputStream fos=new FileOutputStream(out)){
                     byte[] buf=new byte[16384]; int n,lastPct=-1;
                     while((n=in.read(buf))!=-1){
+                        if(downloadCancelled)
+                            throw new Exception("cancelled");
                         fos.write(buf,0,n); done+=n;
                         if(total>0&&cb!=null){
                             int pct=(int)(done*100/total);
@@ -277,9 +305,13 @@ public class UpdateChecker {
                 if(err!=null){ out.delete(); if(cb!=null)cb.onDone(null,err); return; }
                 if(cb!=null) cb.onDone(out,null);
             }catch(Exception e){
-                if(cb!=null) cb.onDone(null,bn
-                    ?"Download করা যায়নি। Internet দেখে আবার চেষ্টা করুন।"
-                    :"Download failed. Check internet and try again.");
+                if(outFile!=null) outFile.delete(); // no partial APK
+                if(cb!=null) cb.onDone(null,downloadCancelled
+                    ?(bn?"Download বাতিল করা হয়েছে।":"Download cancelled.")
+                    :(bn?"Download করা যায়নি। Internet দেখে আবার চেষ্টা করুন।"
+                        :"Download failed. Check internet and try again."));
+            }finally{
+                activeDownload=null; DOWNLOADING.set(false);
             }
         },"update-download").start();
     }

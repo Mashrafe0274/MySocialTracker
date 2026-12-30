@@ -52,10 +52,10 @@ public class Prefs {
     /** Compact: 12.3K / 1.23M */
     public static String compact(Context c,long v){
         long a=Math.abs(v); String s;
+        // promote after rounding: 999,999 -> 1M, never "1000K"
         if(a<1000) s=String.valueOf(v);
-        else if(a<100000) s=trim(v/1000.0)+"K";
-        else if(a<1000000) s=trim(v/1000.0)+"K";
-        else if(a<1000000000L) s=trim(v/1000000.0)+"M";
+        else if(a<999950L) s=trim(v/1000.0)+"K";
+        else if(a<999950000L) s=trim(v/1000000.0)+"M";
         else s=trim(v/1000000000.0)+"B";
         return num(c,s);
     }
@@ -92,17 +92,19 @@ public class Prefs {
         NotificationManager nm=(NotificationManager)
             c.getSystemService(Context.NOTIFICATION_SERVICE);
         if(nm==null) return;
-        if(nm.getNotificationChannel(CH_CHANGES)==null)
-            nm.createNotificationChannel(new NotificationChannel(CH_CHANGES,
-                bn(c)?"Follower পরিবর্তন":"Follower changes",
-                NotificationManager.IMPORTANCE_DEFAULT));
-        if(nm.getNotificationChannel(CH_UPDATES)==null)
-            nm.createNotificationChannel(new NotificationChannel(CH_UPDATES,
-                bn(c)?"App Update":"App updates",
-                NotificationManager.IMPORTANCE_DEFAULT));
+        // create or rename so channel names follow the app language
+        NotificationChannel ch=new NotificationChannel(CH_CHANGES,
+            bn(c)?"Follower পরিবর্তন":"Follower changes",
+            NotificationManager.IMPORTANCE_DEFAULT);
+        nm.createNotificationChannel(ch);
+        NotificationChannel up=new NotificationChannel(CH_UPDATES,
+            bn(c)?"App Update":"App updates",
+            NotificationManager.IMPORTANCE_DEFAULT);
+        nm.createNotificationChannel(up);
     }
     public static void notify(Context c,String channel,int id,
                               String title,String body){
+        if(!canNotify(c)) return; // permission off: stay silent, no crash
         try{
             ensureChannels(c);
             Intent open=new Intent(c,MainActivity.class);

@@ -161,6 +161,9 @@ public class Views {
     /** Line chart with gradient fill. Points: [epochMillis, count]. */
     public static class Chart extends View{
         public List<long[]> points=new ArrayList<>();
+        public List<long[]> points2=new ArrayList<>();
+        public int lineColor2=0xFFE8C766;
+        public String touchLabel="";
         public int lineColor=0xFF2FBF71, textColor=0xFFC9BFA3,
                    gridColor=0x33FFFFFF;
         public String firstLabel="",lastLabel="",emptyText="";
@@ -183,6 +186,11 @@ public class Views {
             long min=Long.MAX_VALUE,max=Long.MIN_VALUE;
             long t0=points.get(0)[0],t1=points.get(points.size()-1)[0];
             for(long[] pt:points){ min=Math.min(min,pt[1]); max=Math.max(max,pt[1]); }
+            if(points2!=null) for(long[] pt:points2){
+                min=Math.min(min,pt[1]); max=Math.max(max,pt[1]);
+                t0=Math.min(t0,pt[0]); t1=Math.max(t1,pt[0]);
+            }
+            long realMin=min,realMax=max;
             if(max==min){ max=min+1; }
             long pad=Math.max(1,(max-min)/8); max+=pad; min=Math.max(0,min-pad);
             float left=dp(8),right=w-dp(8),top=dp(22),bottom=h-dp(24);
@@ -212,6 +220,16 @@ public class Views {
             p.setStrokeWidth(dp(2.5f)); p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
             cv.drawPath(line,p);
+            if(points2!=null&&points2.size()>=2){
+                Path line2=new Path();
+                for(int i=0;i<points2.size();i++){
+                    long[] pt=points2.get(i);
+                    float x=left+(right-left)*(pt[0]-t0)/spanT;
+                    float y=bottom-(bottom-top)*(pt[1]-min)/(float)(max-min);
+                    if(i==0) line2.moveTo(x,y); else line2.lineTo(x,y);
+                }
+                p.setColor(lineColor2); cv.drawPath(line2,p);
+            }
             // dots (skip middle dots when dense)
             p.setStyle(Paint.Style.FILL);
             int step=points.size()>40?points.size()/20:1;
@@ -230,13 +248,48 @@ public class Views {
             // labels
             p.setColor(textColor); p.setTextSize(dp(11));
             p.setTextAlign(Paint.Align.LEFT);
-            cv.drawText(fmt.apply(max-pad),left,dp(14),p);
+            cv.drawText(fmt.apply(realMax),left,dp(14),p);
             p.setTextAlign(Paint.Align.RIGHT);
-            cv.drawText(fmt.apply(min+ (min==0?0:pad)),right,dp(14),p);
+            cv.drawText(fmt.apply(realMin),right,dp(14),p);
+            if(!touchLabel.isEmpty()){
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setColor(lineColor);
+                cv.drawText(touchLabel,w/2f,dp(14),p);
+            }
             p.setTextAlign(Paint.Align.LEFT);
             cv.drawText(firstLabel,left,h-dp(6),p);
             p.setTextAlign(Paint.Align.RIGHT);
             cv.drawText(lastLabel,right,h-dp(6),p);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent ev){
+            if(points==null||points.size()<2) return false;
+            if(ev.getAction()==android.view.MotionEvent.ACTION_DOWN
+                    ||ev.getAction()==android.view.MotionEvent.ACTION_MOVE){
+                float left=dp(8),right=getWidth()-dp(8);
+                long t0=points.get(0)[0],
+                     t1=points.get(points.size()-1)[0];
+                float frac=Math.max(0,Math.min(1,
+                    (ev.getX()-left)/Math.max(1,right-left)));
+                long target=t0+(long)((t1-t0)*frac);
+                long[] best=points.get(0);
+                for(long[] pt:points)
+                    if(Math.abs(pt[0]-target)<Math.abs(best[0]-target))
+                        best=pt;
+                java.text.SimpleDateFormat df=new java.text.SimpleDateFormat(
+                    "d MMM yyyy",java.util.Locale.ENGLISH);
+                touchLabel=df.format(new java.util.Date(best[0]))
+                    +" • "+fmt.apply(best[1]);
+                setContentDescription(touchLabel);
+                getParent().requestDisallowInterceptTouchEvent(true);
+                invalidate();
+                return true;
+            }
+            if(ev.getAction()==android.view.MotionEvent.ACTION_UP
+                    ||ev.getAction()==android.view.MotionEvent.ACTION_CANCEL){
+                getParent().requestDisallowInterceptTouchEvent(false);
+                return true;
+            }
+            return super.onTouchEvent(ev);
         }
         private float dp(float v){
             return v*getResources().getDisplayMetrics().density;

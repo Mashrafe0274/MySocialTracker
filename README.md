@@ -4,12 +4,24 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 1.4 (versionCode 5)
+- **Version:** 1.5 (versionCode 6)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v1.5:** Dashboard (সব Account এক নজরে), আজ/সপ্তাহ/মাস Graph,
+  Goal Progress, Milestone (1K/10K…) ও হঠাৎ বাড়া-কমা Notification,
+  দুটি Account তুলনা, Watchlist (অন্যের Account, নিজের মোটে নয়),
+  আনুমানিক Page Value (৳, নিজের Rate বসানো যায়)
+- **v1.5 Refresh:** Parallel (একসাথে ৫টি), একই Account দুবার Fetch
+  নয়, Cancel বোতাম, Refresh-এর পর Result Popup নেই, Home-এ
+  Pull-to-Refresh, কম Timeout, Manual/Background Overlap নয়
+- **v1.5 নিরাপত্তা:** Restore আগে যাচাই + Atomic (খারাপ File-এ Data
+  মুছবে না, আগের Backup `-prev` কপি থাকে), Password Lockout
+  (বারবার ভুলে অপেক্ষা) + PBKDF2 Hash, X Public API (FxEmbed)
+  Settings থেকে বন্ধ করা যায়, Update Download Cancel করা যায়
 
 - Platform Tab (Home / Telegram / X / YouTube / Facebook / Instagram /
   TikTok / Other): প্রতিটির মোট, আজ / ৭ দিন / ৩০ দিনের পরিবর্তন

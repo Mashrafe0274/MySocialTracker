@@ -124,11 +124,44 @@ public class MainActivity extends Activity {
     Map<Long,List<Db.Entry>> entriesMap=new HashMap<>();
     FrameLayout root;
     LinearLayout accountsListBox;
+    int graphRange=30; // 1 today,7 week,30 month,0 all
+    long compareA=-1,compareB=-1;
+    int historyShown=60;
+    String dbError="";
+    int savedScrollY=0;
+    boolean suppressAutoBackupOnce=false;
+    Fetcher.CancelToken refreshToken;
     final Handler ui=new Handler(Looper.getMainLooper());
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
         loadPal();
+        Fetcher.useXPublicApi=Prefs.sp(this)
+            .getBoolean("x_public_api",true);
+        if(b!=null){
+            tab=b.getInt("tab",TAB_HOME); screen=b.getInt("screen",SCR_MAIN);
+            platformTab=b.getString("platformTab","All");
+            catFilter=b.getString("catFilter","All");
+            searchQuery=b.getString("searchQuery","");
+            sortMode=b.getInt("sortMode",0);
+            detailId=b.getLong("detailId",-1);
+            editingId=b.getLong("editingId",-1);
+            graphRange=b.getInt("graphRange",30);
+            compareA=b.getLong("compareA",-1);
+            compareB=b.getLong("compareB",-1);
+            welcomePage=b.getInt("welcomePage",0);
+            if(screen==SCR_LOCK_SETUP) lockSetupMode=b.getInt("lockMode",0);
+            formPlatform=b.getString("formPlatform","Telegram");
+            formCategory=b.getString("formCategory",Db.PERSONAL);
+            for(String k:new String[]{"link","name","username","goal",
+                    "init","value","imageUrl"}){
+                String v=b.getString("fd_"+k,null);
+                if(v!=null) formDraft.put(k,v);
+            }
+            // never restore past a lock
+            if(lockIsSet()&&Prefs.sp(this)
+                    .getBoolean("welcome_seen",false)) screen=SCR_LOCK;
+        }
         if(!Prefs.sp(this).getBoolean("welcome_seen",false)){
             screen=6; // SCR_WELCOME (declared below)
             welcomeFirstInstall=true;
@@ -162,6 +195,27 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent i){
         super.onNewIntent(i); setIntent(i); rebuild(); handleIntent(i);
     }
+    @Override protected void onSaveInstanceState(Bundle b){
+        super.onSaveInstanceState(b);
+        b.putInt("tab",tab); b.putInt("screen",screen);
+        b.putString("platformTab",platformTab);
+        b.putString("catFilter",catFilter);
+        b.putString("searchQuery",searchQuery);
+        b.putInt("sortMode",sortMode);
+        b.putLong("detailId",detailId); b.putLong("editingId",editingId);
+        b.putInt("graphRange",graphRange);
+        b.putLong("compareA",compareA); b.putLong("compareB",compareB);
+        b.putInt("welcomePage",welcomePage);
+        b.putInt("lockMode",lockSetupMode);
+        if(screen==SCR_FORM){
+            saveFormDraft();
+            for(Map.Entry<String,String> e:formDraft.entrySet())
+                b.putString("fd_"+e.getKey(),e.getValue());
+            b.putString("formPlatform",formPlatform);
+            b.putString("formCategory",formCategory);
+        }
+        if(screen==SCR_PROFILE_EDIT) captureProfileDraft();
+    }
     @Override protected void onPause(){
         super.onPause();
         pausedAt=System.currentTimeMillis();
@@ -186,6 +240,7 @@ public class MainActivity extends Activity {
      *  page in the background — exact name, picture and count. */
     void repairAccountsOnce(){
         if(repairDone) return; repairDone=true;
+        if(Fetcher.isRefreshing()) return;
         new Thread(()->{
             boolean changed=false;
             for(Db.Account a:Db.get(this).accounts()){
@@ -236,9 +291,18 @@ public class MainActivity extends Activity {
     }
 
     void loadData(){
-        accounts=Db.get(this).accounts();
-        entriesMap=new HashMap<>();
-        for(Db.Account a:accounts) entriesMap.put(a.id,Db.get(this).entries(a.id));
+        try{
+            accounts=Db.get(this).accounts();
+            entriesMap=Db.get(this).allEntries();
+            dbError="";
+        }catch(Exception e){
+            // never pretend the database is empty
+            accounts=new ArrayList<>(); entriesMap=new HashMap<>();
+            dbError=t("⚠️ Data পড়া যায়নি — App বন্ধ করে আবার খুলুন। "
+                +"Backup Restore করার আগে সাবধান।",
+                "⚠️ Could not read your data — restart the app. "
+                +"Be careful before restoring a backup.");
+        }
     }
     List<Db.Entry> es(Db.Account a){
         List<Db.Entry> l=entriesMap.get(a.id);
@@ -246,7 +310,36 @@ public class MainActivity extends Activity {
     }
     void dataChanged(){
         SocialWidget.updateAll(this);
+        if(suppressAutoBackupOnce){ suppressAutoBackupOnce=false; return; }
+        if(!dbError.isEmpty()) return; // never back up an unread DB
         autoBackupToFolder(); // simple: chosen folder stays up to date
+    }
+    /** Milestone + sudden-change alerts after a manual count. */
+    void checkCountAlerts(Db.Account a,long prev,long cur){
+        if(prev<0||cur==prev) return;
+        for(long m:Db.crossedMilestones(prev,cur)){
+            java.util.Set<String> seen=new java.util.HashSet<>(
+                Prefs.sp(this).getStringSet("milestones_seen",
+                    java.util.Collections.emptySet()));
+            if(seen.add(a.id+":"+m)){
+                Prefs.sp(this).edit()
+                    .putStringSet("milestones_seen",seen).apply();
+                String msg="🏆 "+a.name+" ("+a.platform+") "
+                    +Prefs.compact(this,m)
+                    +t(" Milestone পূর্ণ হয়েছে! 🎉",
+                       " milestone reached! 🎉");
+                toast(msg);
+                Prefs.notify(this,Prefs.CH_CHANGES,
+                    7300+(int)(a.id%500),t("Milestone! 🏆","Milestone! 🏆"),msg);
+            }
+        }
+        long d=cur-prev;
+        if(prev>0&&Math.abs(d)>=50&&Math.abs(d)*100>=prev*10){
+            String msg=(d>0?"⚡📈 ":"⚡📉 ")+a.name+" ("+a.platform+") "
+                +changeText(d)+" → "+Prefs.fmt(this,cur);
+            Prefs.notify(this,Prefs.CH_CHANGES,7350+(int)(a.id%500),
+                t("হঠাৎ বড় পরিবর্তন ⚡","Sudden big change ⚡"),msg);
+        }
     }
 
     // ---------- small UI helpers ----------
@@ -302,6 +395,7 @@ public class MainActivity extends Activity {
     Button ghostBtn(String s){ return btn(s,pal.surface2,pal.text); }
     TextView chip(String s,boolean selected){
         TextView v=tv(s,13,selected?Color.WHITE:pal.text,selected);
+        v.setGravity(Gravity.CENTER); v.setMinHeight(dp(40));
         v.setPadding(dp(14),dp(8),dp(14),dp(8));
         v.setBackground(roundBg(selected?pal.accent:pal.surface2,20,
             selected?0:pal.border));
@@ -370,6 +464,11 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         LinearLayout content=col();
         content.setPadding(0,dp(4),0,dp(16));
+        if(!dbError.isEmpty()){
+            LinearLayout ec=card();
+            ec.addView(tv(dbError,13,pal.red,true));
+            content.addView(ec);
+        }
         switch(screen){
             case SCR_WELCOME: buildWelcome(content); break;
             case SCR_DETAIL: buildDetail(content); break;
@@ -387,6 +486,27 @@ public class MainActivity extends Activity {
                 else buildProfile(content);
         }
         scroll.addView(content);
+        // pull-to-refresh on Home (main screen only)
+        if(screen==SCR_MAIN&&tab==TAB_HOME){
+            final float[] downY={-1}; final boolean[] fired={false};
+            scroll.setOnTouchListener((v,ev)->{
+                if(ev.getAction()==android.view.MotionEvent.ACTION_DOWN){
+                    downY[0]=ev.getY(); fired[0]=false;
+                }else if(ev.getAction()
+                        ==android.view.MotionEvent.ACTION_MOVE
+                        &&downY[0]>=0&&scroll.getScrollY()<=0
+                        &&ev.getY()-downY[0]>dp(110)&&!fired[0]){
+                    fired[0]=true;
+                    refreshAllUi(null);
+                }else if(ev.getAction()
+                        ==android.view.MotionEvent.ACTION_UP
+                        ||ev.getAction()
+                        ==android.view.MotionEvent.ACTION_CANCEL){
+                    downY[0]=-1;
+                }
+                return false;
+            });
+        }
         shell.addView(scroll,new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
         if(!bare) shell.addView(bottomNav());
@@ -415,6 +535,9 @@ public class MainActivity extends Activity {
         h.setBackground(g);
         if(screen!=SCR_MAIN){
             TextView back=tv("←",24,pal.gold,true);
+            back.setGravity(Gravity.CENTER);
+            back.setMinWidth(dp(48)); back.setMinHeight(dp(48));
+            back.setContentDescription(t("পিছনে","Back"));
             back.setPadding(dp(4),0,dp(12),0); back.setClickable(true);
             back.setOnClickListener(v->onBackPressed());
             h.addView(back);
@@ -440,11 +563,16 @@ public class MainActivity extends Activity {
         h.addView(titles,lpW(1f));
         // refresh all (auto-fetch)
         TextView refresh=tv("⟳",24,pal.gold,true);
+        refresh.setGravity(Gravity.CENTER);
+        refresh.setMinWidth(dp(48)); refresh.setMinHeight(dp(48));
         refresh.setPadding(dp(10),dp(4),dp(10),dp(4)); refresh.setClickable(true);
         refresh.setContentDescription(t("এখন Refresh","Refresh now"));
         refresh.setOnClickListener(v->refreshAllUi(null));
         h.addView(refresh);
         TextView search=tv("🔍",19,pal.text,false);
+        search.setGravity(Gravity.CENTER);
+        search.setMinWidth(dp(48)); search.setMinHeight(dp(48));
+        search.setContentDescription(t("খুঁজুন","Search"));
         search.setPadding(dp(8),dp(4),dp(8),dp(4)); search.setClickable(true);
         search.setOnClickListener(v->{ tab=TAB_ACCOUNTS; screen=SCR_MAIN; rebuild(); });
         h.addView(search);
@@ -538,12 +666,28 @@ public class MainActivity extends Activity {
         return out;
     }
     long totalOf(List<Db.Account> list){
-        long s=0; for(Db.Account a:list) s+=Db.current(es(a)); return s;
+        long s=0; for(Db.Account a:list)
+            if(a.watchlist==0) s+=Db.current(es(a)); return s;
     }
+    long watchTotalOf(List<Db.Account> list){
+        long s=0; for(Db.Account a:list)
+            if(a.watchlist!=0) s+=Db.current(es(a)); return s;
+    }
+    List<Db.Account> ownOnly(List<Db.Account> list){
+        List<Db.Account> o=new ArrayList<>();
+        for(Db.Account a:list) if(a.watchlist==0) o.add(a); return o;
+    }
+    long estimatedTotalOf(List<Db.Account> list){
+        long s=0; for(Db.Account a:list)
+            if(a.watchlist==0)
+                s+=Db.estimatedValue(a,Db.current(es(a))); return s;
+    }
+    String valueText(long v){ return "৳"+Prefs.fmt(this,v); }
     /** Sum of known changes; MIN_VALUE if none known. kind:0 today,1 week,2 month */
     long changeSum(List<Db.Account> list,int kind){
         long s=0; boolean any=false;
         for(Db.Account a:list){
+            if(a.watchlist!=0) continue;
             long v=kind==0?Db.todayChange(es(a))
                 :Db.changeDays(es(a),kind==1?7:30);
             if(v!=Long.MIN_VALUE){ s+=v; any=true; }
@@ -551,8 +695,10 @@ public class MainActivity extends Activity {
         return any?s:Long.MIN_VALUE;
     }
     List<long[]> totalPoints(List<Db.Account> list){
+        list=ownOnly(list);
         TreeSet<String> dates=new TreeSet<>();
-        for(Db.Account a:list) for(Db.Entry e:es(a)) dates.add(e.date);
+        for(Db.Account a:list) for(Db.Entry e:Db.pastOnly(es(a)))
+            dates.add(e.date);
         List<long[]> pts=new ArrayList<>();
         for(String d:dates){
             long s=0; boolean any=false;
@@ -579,6 +725,104 @@ public class MainActivity extends Activity {
         ch.setData(pts);
         ch.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,dp(heightDp)));
         return ch;
+    }
+
+    /** Points inside the selected graph range (1/7/30/0=all).
+     *  Today range = yesterday baseline -> today. */
+    List<long[]> rangePoints(List<long[]> pts){
+        if(graphRange==0||pts.size()<2) return pts;
+        long cutoff=Db.parseDate(Db.daysAgo(graphRange==1?1:graphRange));
+        List<long[]> out=new ArrayList<>();
+        long[] before=null;
+        for(long[] p:pts){
+            if(p[0]<cutoff) before=p;
+            else out.add(p);
+        }
+        if(before!=null&&(out.isEmpty()||out.get(0)[0]>cutoff))
+            out.add(0,new long[]{cutoff,before[1]});
+        return out.size()>=2?out:pts;
+    }
+    View graphRangeChips(){
+        HorizontalScrollView hsv=new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips=row(); chips.setPadding(dp(14),dp(2),dp(14),0);
+        int[] vals={1,7,30,0};
+        String[] labels={t("আজ","Today"),t("সপ্তাহ","Week"),
+            t("মাস","Month"),t("সব","All")};
+        for(int i=0;i<vals.length;i++){
+            final int v=vals[i];
+            TextView ch=chip(labels[i],graphRange==v);
+            ch.setOnClickListener(x->{ graphRange=v; rebuild(); });
+            chips.addView(ch);
+        }
+        hsv.addView(chips); return hsv;
+    }
+    /** Dashboard: all accounts at a glance (feature 1/3/8). */
+    View dashboardCard(List<Db.Account> list){
+        List<Db.Account> own=ownOnly(list);
+        LinearLayout c=card();
+        c.addView(tv(t("📊 Dashboard — সব Account এক নজরে",
+            "📊 Dashboard — all accounts at a glance"),15,pal.gold,true));
+        LinearLayout r1=row(); r1.setPadding(0,dp(8),0,0);
+        r1.addView(dashStat(t("মোট Followers","Total followers"),
+            Prefs.fmt(this,totalOf(list))),lpW(1f));
+        r1.addView(dashStat(t("Account","Accounts"),
+            Prefs.num(this,String.valueOf(own.size()))),lpW(1f));
+        r1.addView(dashStat(t("Watchlist","Watchlist"),
+            Prefs.num(this,String.valueOf(list.size()-own.size()))),lpW(1f));
+        c.addView(r1);
+        LinearLayout r2=row(); r2.setPadding(0,dp(8),0,0);
+        r2.addView(dashStat(t("আজ","Today"),
+            changeText(changeSum(list,0))),lpW(1f));
+        r2.addView(dashStat(t("৭ দিন","7 days"),
+            changeText(changeSum(list,1))),lpW(1f));
+        r2.addView(dashStat(t("৩০ দিন","30 days"),
+            changeText(changeSum(list,2))),lpW(1f));
+        c.addView(r2);
+        // goal progress overall
+        int goals=0; double prog=0; Db.Account nearest=null;
+        long nearestLeft=Long.MAX_VALUE;
+        for(Db.Account a:own) if(a.goal>0){
+            goals++; long cur=Db.current(es(a));
+            prog+=Math.min(1.0,(double)cur/a.goal);
+            if(cur<a.goal&&a.goal-cur<nearestLeft){
+                nearestLeft=a.goal-cur; nearest=a;
+            }
+        }
+        if(goals>0){
+            long avg=Math.round(prog/goals*100);
+            c.addView(spacer(8));
+            c.addView(tv(t("🎯 Goal Progress: ","🎯 Goal progress: ")
+                +Prefs.num(this,String.valueOf(avg))+"% ("
+                +Prefs.num(this,String.valueOf(goals))
+                +t("টি Goal)"," goals)"),13,pal.text,true));
+            c.addView(progressBar(avg,100));
+            if(nearest!=null) c.addView(tv(t("সবচেয়ে কাছে: ",
+                "Closest: ")+nearest.name+" — "
+                +Prefs.fmt(this,nearestLeft)+t(" বাকি"," to go"),
+                12,pal.muted,false));
+        }
+        c.addView(spacer(8));
+        c.addView(tv(t("💰 আনুমানিক Page Value: ",
+            "💰 Estimated page value: ")
+            +valueText(estimatedTotalOf(list)),13,pal.text,true));
+        c.addView(tv(t("শুধু আনুমানিক হিসাব (Followers অনুযায়ী) — "
+            +"আসল দাম Engagement ও Niche অনুযায়ী বদলায়।",
+            "Rough estimate from followers only — real value depends "
+            +"on engagement and niche."),11,pal.muted,false));
+        if(watchTotalOf(list)>0)
+            c.addView(tv(t("👀 Watchlist মোট: ","👀 Watchlist total: ")
+                +Prefs.fmt(this,watchTotalOf(list))
+                +t(" (নিজের মোটে যোগ হয়নি)",
+                   " (not in your total)"),12,pal.muted,false));
+        return c;
+    }
+    View dashStat(String label,String value){
+        LinearLayout c=col();
+        c.addView(tv(label,11,pal.muted,false));
+        TextView v=tv(value,16,pal.text,true); v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        c.addView(v); return c;
     }
 
     // ---------- HOME ----------
@@ -653,6 +897,7 @@ public class MainActivity extends Activity {
             content.addView(emptyState());
             return;
         }
+        content.addView(dashboardCard(list));
 
         // best grower + alerts
         Db.Account best=bestGrower(list);
@@ -660,7 +905,8 @@ public class MainActivity extends Activity {
             long bv=Db.todayChange(es(best));
             if(bv==Long.MIN_VALUE) bv=Db.changeDays(es(best),7);
             LinearLayout c=card();
-            c.addView(tv(t("🏆 সেরা Growth","🏆 Best Grower"),14,pal.gold,true));
+            c.addView(tv(t("🏆 সেরা Growth","🏆 Best Grower")
+                +" ("+bestGrowerPeriod+")",14,pal.gold,true));
             LinearLayout r=row(); r.setPadding(0,dp(6),0,0);
             r.addView(accountAvatar(best,36));
             LinearLayout mid=col(); mid.setPadding(dp(10),0,0,0);
@@ -689,10 +935,11 @@ public class MainActivity extends Activity {
             content.addView(c);
         }
 
-        // total graph
+        // total graph with today/week/month range
         content.addView(section(t("📈 মোট Graph","📈 Total Graph")));
+        content.addView(graphRangeChips());
         LinearLayout gc=card();
-        gc.addView(chartView(totalPoints(list),170));
+        gc.addView(chartView(rangePoints(totalPoints(list)),170));
         content.addView(gc);
 
         // account list for this tab
@@ -712,9 +959,17 @@ public class MainActivity extends Activity {
             p.setMargins(0,dp(10),0,0); add.setLayoutParams(p);
             c.addView(add); content.addView(c);
         }else{
-            List<Db.Account> sorted=new ArrayList<>(list);
+            List<Db.Account> sorted=ownOnly(list);
             sortAccounts(sorted);
             for(Db.Account a:sorted) content.addView(accountRow(a));
+            List<Db.Account> watch=new ArrayList<>();
+            for(Db.Account a:list) if(a.watchlist!=0) watch.add(a);
+            if(!watch.isEmpty()){
+                content.addView(section(t("👀 Watchlist (অন্যের Account)",
+                    "👀 Watchlist (other accounts)")));
+                sortAccounts(watch);
+                for(Db.Account a:watch) content.addView(accountRow(a));
+            }
         }
         // last refresh info
         long lastBg=Prefs.sp(this).getLong("last_bg_refresh",0);
@@ -782,14 +1037,23 @@ public class MainActivity extends Activity {
         c.addView(add);
         return c;
     }
+    String bestGrowerPeriod="";
     Db.Account bestGrower(List<Db.Account> list){
-        Db.Account best=null; long bestVal=Long.MIN_VALUE;
-        for(Db.Account a:list){
-            long v=Db.todayChange(es(a));
-            if(v==Long.MIN_VALUE) v=Db.changeDays(es(a),7);
-            if(v!=Long.MIN_VALUE&&v>bestVal){ bestVal=v; best=a; }
+        // compare like with like: today for everyone, else 7 days
+        for(int kind=0;kind<2;kind++){
+            Db.Account best=null; long bestVal=0;
+            for(Db.Account a:list){
+                if(a.watchlist!=0) continue;
+                long v=kind==0?Db.todayChange(es(a))
+                    :Db.changeDays(es(a),7);
+                if(v!=Long.MIN_VALUE&&v>bestVal){ bestVal=v; best=a; }
+            }
+            if(best!=null){
+                bestGrowerPeriod=kind==0?t("আজ","today"):t("৭ দিনে","7 days");
+                return best;
+            }
         }
-        return bestVal>0?best:null;
+        return null;
     }
     /** [text, accountId] alerts: big gain/drop today, goal reached, stale. */
     List<String[]> computeAlerts(List<Db.Account> list){
@@ -798,10 +1062,16 @@ public class MainActivity extends Activity {
             List<Db.Entry> e=es(a);
             long tc=Db.todayChange(e);
             long cur=Db.current(e);
+            long prevC=cur-tc;
+            boolean sudden=tc!=Long.MIN_VALUE&&prevC>0
+                &&Math.abs(tc)>=50&&Math.abs(tc)*100>=prevC*10;
             if(tc!=Long.MIN_VALUE&&tc!=0
-                    &&(Math.abs(tc)>=10||(cur>0&&Math.abs(tc)*100>=cur*5))){
-                out.add(new String[]{(tc>0?"📈 ":"📉 ")+a.name+" ("+a.platform
-                    +") "+t("আজ ","today ")+changeText(tc),
+                    &&(sudden||Math.abs(tc)>=10
+                        ||(cur>0&&Math.abs(tc)*100>=cur*5))){
+                out.add(new String[]{(sudden?"⚡":"")
+                    +(tc>0?"📈 ":"📉 ")+a.name+" ("+a.platform
+                    +") "+(sudden?t("হঠাৎ ","sudden "):"")
+                    +t("আজ ","today ")+changeText(tc),
                     String.valueOf(a.id)});
             }
             if(a.goal>0&&cur>=a.goal)
@@ -833,8 +1103,16 @@ public class MainActivity extends Activity {
             return Long.compare(Db.current(es(y)),Db.current(es(x)));
         });
     }
-    // profile-picture cache (link autofill imageUrl)
-    static final Map<String,Bitmap> avatarCache=new HashMap<>();
+    // profile-picture cache: bounded LRU + failed-url cooldown +
+    // in-flight dedupe (no unbounded growth / repeat downloads)
+    static final android.util.LruCache<String,Bitmap> avatarCache=
+        new android.util.LruCache<String,Bitmap>(24*1024){
+            @Override protected int sizeOf(String k,Bitmap v){
+                return Math.max(1,v.getByteCount()/1024);
+            }};
+    static final Map<String,Long> avatarFail=new HashMap<>();
+    static final java.util.Set<String> avatarLoading=
+        java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     /** Circular profile picture over the platform logo; logo shows
      *  until/unless the picture downloads. */
     View accountAvatar(Db.Account a,int sizeDp){
@@ -859,14 +1137,21 @@ public class MainActivity extends Activity {
             iv.setTag(a.imageUrl);
             Bitmap cached=avatarCache.get(a.imageUrl);
             if(cached!=null) iv.setImageBitmap(cached);
-            else new Thread(()->{
-                Bitmap bm=Fetcher.fetchBitmap(a.imageUrl);
-                if(bm!=null){
-                    avatarCache.put(a.imageUrl,bm);
-                    ui.post(()->{ if(a.imageUrl.equals(iv.getTag()))
-                        iv.setImageBitmap(bm); });
-                }
-            },"avatar").start();
+            else{
+                long failAt=avatarFail.getOrDefault(a.imageUrl,0L);
+                if(System.currentTimeMillis()-failAt>10*60000L
+                        &&avatarLoading.add(a.imageUrl))
+                new Thread(()->{
+                    Bitmap bm=Fetcher.fetchBitmap(a.imageUrl);
+                    avatarLoading.remove(a.imageUrl);
+                    if(bm!=null){
+                        avatarCache.put(a.imageUrl,bm);
+                        ui.post(()->{ if(a.imageUrl.equals(iv.getTag()))
+                            iv.setImageBitmap(bm); });
+                    }else avatarFail.put(a.imageUrl,
+                        System.currentTimeMillis());
+                },"avatar").start();
+            }
             f.addView(iv);
         }
         return f;
@@ -888,7 +1173,8 @@ public class MainActivity extends Activity {
         mid.addView(nameRow);
         String sub=a.platform
             +(a.username.isEmpty()?"":" • "+a.username)
-            +" • "+(Db.BUSINESS.equals(a.category)
+            +" • "+(a.watchlist!=0?t("👀 Watchlist","👀 Watchlist")
+                :Db.BUSINESS.equals(a.category)
                 ?t("Business","Business"):t("Personal","Personal"));
         mid.addView(tv(sub,12,pal.muted,false));
         if(a.lastUpdated>0)
@@ -923,7 +1209,7 @@ public class MainActivity extends Activity {
         f.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT,dp(10)));
         View fill=new View(this);
         float frac=goal<=0?0:Math.min(1f,(float)cur/goal);
-        fill.setBackground(roundBg(pal.gold,8,0));
+        fill.setBackground(roundBg(pal.accent,8,0));
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(
             0,ViewGroup.LayoutParams.MATCH_PARENT);
         // width set after layout via post
@@ -948,9 +1234,10 @@ public class MainActivity extends Activity {
         HorizontalScrollView hsv=new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
         LinearLayout chips=row();
-        String[] cats={"All",Db.PERSONAL,Db.BUSINESS};
+        String[] cats={"All",Db.PERSONAL,Db.BUSINESS,"Watchlist"};
         for(String cat:cats){
-            TextView ch=chip("All".equals(cat)?t("সব","All"):cat,
+            TextView ch=chip("All".equals(cat)?t("সব","All")
+                :"Watchlist".equals(cat)?"👀 Watchlist":cat,
                 cat.equals(catFilter));
             ch.setOnClickListener(v->{ catFilter=cat; rebuild(); });
             chips.addView(ch);
@@ -984,10 +1271,16 @@ public class MainActivity extends Activity {
         accountsListBox.removeAllViews();
         String q=searchQuery.trim().toLowerCase(Locale.US);
         List<Db.Account> list=new ArrayList<>();
-        for(Db.Account a:filtered("All",catFilter)){
-            if(q.isEmpty()||a.name.toLowerCase(Locale.US).contains(q)
-                    ||a.username.toLowerCase(Locale.US).contains(q)
-                    ||a.platform.toLowerCase(Locale.US).contains(q))
+        String qq=q.startsWith("@")?q.substring(1):q;
+        for(Db.Account a:accounts){
+            if("Watchlist".equals(catFilter)&&a.watchlist==0) continue;
+            if(!"All".equals(catFilter)&&!"Watchlist".equals(catFilter)
+                    &&!catFilter.equals(a.category)) continue;
+            if(qq.isEmpty()||a.name.toLowerCase(Locale.US).contains(qq)
+                    ||a.username.toLowerCase(Locale.US).contains(qq)
+                    ||a.platform.toLowerCase(Locale.US).contains(qq)
+                    ||a.category.toLowerCase(Locale.US).contains(qq)
+                    ||(a.watchlist!=0&&"watchlist".contains(qq)))
                 list.add(a);
         }
         sortAccounts(list);
@@ -1014,9 +1307,13 @@ public class MainActivity extends Activity {
         hero.addView(r);
         content.addView(hero);
 
+        content.addView(dashboardCard(all));
         content.addView(section(t("📈 মোট Graph","📈 Total Graph")));
-        LinearLayout gc=card(); gc.addView(chartView(totalPoints(all),190));
+        content.addView(graphRangeChips());
+        LinearLayout gc=card();
+        gc.addView(chartView(rangePoints(totalPoints(all)),190));
         content.addView(gc);
+        buildCompare(content);
 
         content.addView(section(t("Platform অনুযায়ী","By Platform")));
         LinearLayout pc=card();
@@ -1052,7 +1349,7 @@ public class MainActivity extends Activity {
 
         // ranking: all platforms together, then each platform alone
         addRanking(content,t("🏆 সব Platform Ranking (Followers)",
-            "🏆 All Platforms Ranking (Followers)"),all,true);
+            "🏆 All Platforms Ranking (Followers)"),ownOnly(all),true);
         for(String p:Db.PLATFORMS){
             List<Db.Account> list=filtered(p,"All");
             if(list.isEmpty()) continue;
@@ -1081,13 +1378,16 @@ public class MainActivity extends Activity {
         List<Db.Account> ranked=new ArrayList<>(list);
         Collections.sort(ranked,(x,y)->
             Long.compare(Db.current(es(y)),Db.current(es(x))));
-        int rank=1;
-        for(Db.Account a:ranked){
+        int rank=0; long prevCount=Long.MIN_VALUE;
+        for(int i=0;i<ranked.size();i++){
+            Db.Account a=ranked.get(i);
+            long curC=Db.current(es(a));
+            if(curC!=prevCount){ rank=i+1; prevCount=curC; }
             LinearLayout c=card();
             LinearLayout rr=row();
             String medal=rank==1?"🥇":rank==2?"🥈":rank==3?"🥉":"";
             TextView rk=tv((medal.isEmpty()?"":medal+" ")
-                +Prefs.num(this,String.valueOf(rank++)),16,pal.gold,true);
+                +Prefs.num(this,String.valueOf(rank)),16,pal.gold,true);
             rk.setMinWidth(dp(52)); rr.addView(rk);
             rr.addView(accountAvatar(a,36));
             LinearLayout mid=col(); mid.setPadding(dp(10),0,dp(6),0);
@@ -1117,8 +1417,118 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    // ---------- COMPARE (feature 6) ----------
+    void buildCompare(LinearLayout content){
+        content.addView(section(t("⚖️ দুটি Account তুলনা",
+            "⚖️ Compare Two Accounts")));
+        LinearLayout c=card();
+        if(accounts.size()<2){
+            c.addView(tv(t("তুলনার জন্য অন্তত ২টি Account যোগ করুন।",
+                "Add at least 2 accounts to compare."),13,pal.muted,false));
+            content.addView(c); return;
+        }
+        Db.Account a=findAccount(compareA), b=findAccount(compareB);
+        if(a==null){ a=accounts.get(0); compareA=a.id; }
+        if(b==null||b.id==a.id){
+            for(Db.Account x:accounts) if(x.id!=a.id){ b=x; break; }
+            compareB=b.id;
+        }
+        LinearLayout pick=row();
+        Button pa=ghostBtn("🅰 "+a.name);
+        pa.setOnClickListener(v->pickCompare(true));
+        pick.addView(pa,lpW(1f));
+        View g=new View(this); g.setLayoutParams(lp(dp(8),1)); pick.addView(g);
+        Button pb=ghostBtn("🅱 "+b.name);
+        pb.setOnClickListener(v->pickCompare(false));
+        pick.addView(pb,lpW(1f));
+        c.addView(pick);
+        c.addView(spacer(8));
+        c.addView(compareRow(t("Followers","Followers"),
+            Prefs.fmt(this,Db.current(es(a))),
+            Prefs.fmt(this,Db.current(es(b))),
+            Long.compare(Db.current(es(a)),Db.current(es(b)))));
+        c.addView(compareRow(t("আজ","Today"),
+            changeText(Db.todayChange(es(a))),
+            changeText(Db.todayChange(es(b))),
+            cmpChange(Db.todayChange(es(a)),Db.todayChange(es(b)))));
+        c.addView(compareRow(t("৭ দিন","7 days"),
+            changeText(Db.changeDays(es(a),7)),
+            changeText(Db.changeDays(es(b),7)),
+            cmpChange(Db.changeDays(es(a),7),Db.changeDays(es(b),7))));
+        c.addView(compareRow(t("৩০ দিন","30 days"),
+            changeText(Db.changeDays(es(a),30)),
+            changeText(Db.changeDays(es(b),30)),
+            cmpChange(Db.changeDays(es(a),30),Db.changeDays(es(b),30))));
+        c.addView(compareRow(t("Goal","Goal"),
+            a.goal>0?Prefs.fmt(this,a.goal):"—",
+            b.goal>0?Prefs.fmt(this,b.goal):"—",0));
+        c.addView(compareRow(t("পরের Milestone","Next milestone"),
+            Prefs.compact(this,Db.nextMilestone(Db.current(es(a)))),
+            Prefs.compact(this,Db.nextMilestone(Db.current(es(b)))),0));
+        c.addView(compareRow(t("আনুমানিক Value","Estimated value"),
+            valueText(Db.estimatedValue(a,Db.current(es(a)))),
+            valueText(Db.estimatedValue(b,Db.current(es(b)))),
+            Long.compare(Db.estimatedValue(a,Db.current(es(a))),
+                Db.estimatedValue(b,Db.current(es(b))))));
+        long diff=Db.current(es(a))-Db.current(es(b));
+        c.addView(spacer(6));
+        c.addView(tv(diff==0?t("দুজনেই সমান Followers-এ আছেন।",
+                "Both have the same followers.")
+            :(diff>0?a.name:b.name)+" "
+                +Prefs.fmt(this,Math.abs(diff))
+                +t(" Followers এগিয়ে।"," followers ahead."),
+            13,pal.gold,true));
+        // dual-line graph
+        List<long[]> paPts=new ArrayList<>(),pbPts=new ArrayList<>();
+        for(Db.Entry e:Db.pastOnly(es(a)))
+            paPts.add(new long[]{Db.parseDate(e.date),e.count});
+        for(Db.Entry e:Db.pastOnly(es(b)))
+            pbPts.add(new long[]{Db.parseDate(e.date),e.count});
+        Views.Chart ch=chartView(rangePoints(paPts),170);
+        ch.points2=rangePoints(pbPts);
+        ch.lineColor2=0xFFE8C766;
+        c.addView(ch);
+        c.addView(tv("🅰 "+a.name+"   🟡 🅱 "+b.name,11,pal.muted,false));
+        content.addView(c);
+    }
+    Db.Account findAccount(long id){
+        for(Db.Account a:accounts) if(a.id==id) return a;
+        return null;
+    }
+    int cmpChange(long x,long y){
+        if(x==Long.MIN_VALUE||y==Long.MIN_VALUE) return 0;
+        return Long.compare(x,y);
+    }
+    View compareRow(String label,String va,String vb,int winner){
+        LinearLayout r=row(); r.setPadding(0,dp(5),0,dp(5));
+        TextView la=tv(va,13,winner>0?pal.green:pal.text,winner>0);
+        r.addView(la,lpW(1f));
+        TextView mid=tv(label,11,pal.muted,false);
+        mid.setGravity(Gravity.CENTER); r.addView(mid,lpW(1f));
+        TextView lb=tv(vb,13,winner<0?pal.green:pal.text,winner<0);
+        lb.setGravity(Gravity.END); r.addView(lb,lpW(1f));
+        return r;
+    }
+    void pickCompare(boolean first){
+        String[] names=new String[accounts.size()];
+        for(int i=0;i<accounts.size();i++){
+            Db.Account a=accounts.get(i);
+            names[i]=a.name+" ("+a.platform+") — "
+                +Prefs.fmt(this,Db.current(es(a)));
+        }
+        dlg().setTitle(first?t("প্রথম Account বাছুন","Pick first account")
+                             :t("দ্বিতীয় Account বাছুন","Pick second account"))
+            .setItems(names,(d,w)->{
+                if(first) compareA=accounts.get(w).id;
+                else compareB=accounts.get(w).id;
+                rebuild();
+            }).show();
+    }
+
     // ---------- DETAIL ----------
+    long historyForId=-1;
     void buildDetail(LinearLayout content){
+        if(historyForId!=detailId){ historyForId=detailId; historyShown=60; }
         Db.Account a=Db.get(this).account(detailId);
         if(a==null){ screen=SCR_MAIN; buildHome(content); return; }
         List<Db.Entry> e=es(a);
@@ -1223,12 +1633,31 @@ public class MainActivity extends Activity {
         gc.addView(progressBar(cur,mile));
         content.addView(gc);
 
+        // estimated value (feature 8)
+        LinearLayout vc=card();
+        vc.addView(tv(t("💰 আনুমানিক Page Value","💰 Estimated Page Value"),
+            15,pal.gold,true));
+        vc.addView(tv(valueText(Db.estimatedValue(a,cur)),24,pal.text,true));
+        double rate=a.valuePer1000>0?a.valuePer1000
+            :Db.defaultValuePer1000(a.platform);
+        vc.addView(tv(t("হিসাব: প্রতি ১,০০০ Followers ≈ ",
+            "Based on approx. per 1,000 followers ≈ ")
+            +valueText(Math.round(rate))
+            +t("। শুধু আনুমানিক — আসল দাম Engagement, দেশ ও Niche "
+               +"অনুযায়ী অনেক বদলায়। Edit থেকে নিজের Rate বসাতে পারবেন।",
+               ". Estimate only — real value varies a lot with "
+               +"engagement, country and niche. Set your own rate in Edit."),
+            11,pal.muted,false));
+        content.addView(vc);
+
         // graph
         content.addView(section(t("📈 Graph","📈 Graph")));
+        content.addView(graphRangeChips());
         LinearLayout chartCard=card();
         List<long[]> pts=new ArrayList<>();
-        for(Db.Entry en:e) pts.add(new long[]{Db.parseDate(en.date),en.count});
-        chartCard.addView(chartView(pts,190));
+        for(Db.Entry en:Db.pastOnly(e))
+            pts.add(new long[]{Db.parseDate(en.date),en.count});
+        chartCard.addView(chartView(rangePoints(pts),190));
         content.addView(chartCard);
 
         // history
@@ -1243,7 +1672,10 @@ public class MainActivity extends Activity {
         }
         List<Db.Entry> rev=new ArrayList<>(e);
         Collections.reverse(rev);
+        int shown=0;
         for(Db.Entry en:rev){
+            if(shown>=historyShown) break;
+            shown++;
             LinearLayout c=card();
             LinearLayout rr=row();
             LinearLayout left=col();
@@ -1277,6 +1709,14 @@ public class MainActivity extends Activity {
             content.addView(c);
         }
 
+        if(rev.size()>historyShown){
+            Button more=ghostBtn(t("আরও History দেখুন (",
+                "Show more history (")
+                +Prefs.num(this,String.valueOf(rev.size()-historyShown))
+                +t("টি বাকি)"," more)"));
+            more.setOnClickListener(v->{ historyShown+=100; rebuild(); });
+            LinearLayout mc=card(); mc.addView(more); content.addView(mc);
+        }
         // delete account
         LinearLayout dc=card();
         Button delAcc=btn(t("🗑️ Account মুছুন","🗑️ Delete Account"),
@@ -1366,6 +1806,7 @@ public class MainActivity extends Activity {
         Fetcher.LinkInfo li=Fetcher.parseLink(raw);
         if(!li.isLink&&!force) return;
         lastAutoLink=raw;
+        formFetchedCount=-1; formCountApprox=false;
         if(li.isLink){
             formPlatform=li.platform;
             paintPlatformCells();
@@ -1560,7 +2001,9 @@ public class MainActivity extends Activity {
                 cell.setClickable(true);
                 cell.setOnClickListener(v->{
                     saveFormDraft();
-                    formPlatform=p; rebuild();
+                    formPlatform=p;
+                    formFetchedCount=-1; formCountApprox=false;
+                    rebuild();
                 });
                 formPlatformCells.put(p,cell);
                 gr.addView(cell);
@@ -1649,6 +2092,26 @@ public class MainActivity extends Activity {
         autoSw.setChecked(existing==null||existing.autoFetch!=0);
         autoRow.addView(autoSw);
         c.addView(autoRow);
+        LinearLayout watchRow=row(); watchRow.setPadding(0,dp(8),0,0);
+        LinearLayout watchText=col();
+        watchText.addView(tv(t("👀 Watchlist","👀 Watchlist"),14,pal.text,true));
+        watchText.addView(tv(t("অন্যের Account — নিজের মোটে যোগ হবে না",
+            "Someone else's account — not in your total"),11,pal.muted,false));
+        watchRow.addView(watchText,lpW(1f));
+        Switch watchSw=new Switch(this);
+        watchSw.setChecked(existing!=null&&existing.watchlist!=0);
+        watchRow.addView(watchSw);
+        c.addView(watchRow);
+        c.addView(spacer(8));
+        c.addView(tv(t("আনুমানিক Value Rate (প্রতি ১,০০০ Followers, ৳ — ঐচ্ছিক)",
+            "Estimated value rate (per 1,000 followers, BDT — optional)"),
+            13,pal.text,true));
+        EditText valueIn=input(t("খালি রাখলে Platform-এর আনুমানিক Rate",
+            "Leave empty for the platform estimate"),
+            draftVal("value",existing==null||existing.valuePer1000==0?""
+                :String.valueOf((long)existing.valuePer1000)),
+            InputType.TYPE_CLASS_NUMBER);
+        valueIn.setId(9005); c.addView(valueIn);
 
         Button save=primaryBtn(existing==null
             ?t("✅ Account যোগ করুন","✅ Add Account")
@@ -1682,13 +2145,59 @@ public class MainActivity extends Activity {
                 toast(t("Link Paste করুন অথবা নাম দিন",
                     "Paste a link or enter a name")); return;
             }
+            // validate numbers instead of silently saving 0
+            long goalVal=0;
+            if(!goalIn.getText().toString().trim().isEmpty()){
+                goalVal=parseCountInput(goalIn.getText().toString());
+                if(goalVal<0){ toast(t("Goal সংখ্যাটি ঠিক নয়",
+                    "Goal number is not valid")); return; }
+            }
+            long valueVal=0;
+            if(!valueIn.getText().toString().trim().isEmpty()){
+                valueVal=parseCountInput(valueIn.getText().toString());
+                if(valueVal<0){ toast(t("Value Rate ঠিক নয়",
+                    "Value rate is not valid")); return; }
+            }
+            if(fInit!=null&&!fInit.getText().toString().trim().isEmpty()
+                    &&parseCountInput(fInit.getText().toString())<0){
+                toast(t("Count সংখ্যাটি ঠিক নয়","Count is not valid"));
+                return;
+            }
+            String finalUser=username.isEmpty()&&!link.isEmpty()
+                ?link:username;
+            // duplicate account guard (same platform + handle)
+            String newHandle=Fetcher.handle(formPlatform,finalUser)
+                .toLowerCase(Locale.US);
+            for(Db.Account other:accounts){
+                if(existing!=null&&other.id==existing.id) continue;
+                if(!other.platform.equals(formPlatform)) continue;
+                String oh=Fetcher.handle(other.platform,other.username)
+                    .toLowerCase(Locale.US);
+                boolean dup=!newHandle.isEmpty()&&newHandle.equals(oh);
+                if(!dup&&newHandle.isEmpty()&&oh.isEmpty()
+                        &&other.name.equalsIgnoreCase(name)) dup=true;
+                if(dup){
+                    toast(t("এই Account আগেই যোগ করা আছে: ",
+                        "This account is already added: ")+other.name);
+                    return;
+                }
+            }
             Db.Account a=existing==null?new Db.Account():existing;
+            boolean handleChanged=existing!=null
+                &&!Fetcher.handle(existing.platform,existing.username)
+                    .equalsIgnoreCase(
+                        Fetcher.handle(formPlatform,finalUser));
             a.platform=formPlatform; a.name=name;
-            a.username=username.isEmpty()&&!link.isEmpty()?link:username;
+            a.username=finalUser;
             a.category=formCategory;
+            // handle changed but no new picture fetched: drop old one
             a.imageUrl=formImageUrl==null?"":formImageUrl;
-            a.goal=parseLong(goalIn.getText().toString());
+            if(handleChanged&&a.imageUrl.equals(existing.imageUrl))
+                a.imageUrl="";
+            a.goal=goalVal;
             a.autoFetch=autoSw.isChecked()?1:0;
+            a.watchlist=watchSw.isChecked()?1:0;
+            a.valuePer1000=valueVal;
             clearFormDraft();
             if(existing==null){
                 a.id=Db.get(this).addAccount(a);
@@ -1746,8 +2255,8 @@ public class MainActivity extends Activity {
     // form draft survives platform/category rebuilds
     final Map<String,String> formDraft=new HashMap<>();
     void saveFormDraft(){
-        int[] ids={9000,9001,9002,9003,9004};
-        String[] keys={"link","name","username","goal","init"};
+        int[] ids={9000,9001,9002,9003,9004,9005};
+        String[] keys={"link","name","username","goal","init","value"};
         for(int i=0;i<ids.length;i++){
             View v=root==null?null:root.findViewById(ids[i]);
             if(v instanceof EditText)
@@ -1764,9 +2273,24 @@ public class MainActivity extends Activity {
         lastAutoLink=""; lastAutoName=""; lastAutoUser="";
         formImageUrl=""; formFetchedCount=-1; formCountApprox=false;
     }
+    /** Strict count input: Bangla digits, commas, 12.3K/1.2M.
+     *  -1 = invalid (never silently 0). */
+    long parseCountInput(String s){
+        if(s==null) return -1;
+        String v=s.trim();
+        if(v.isEmpty()) return -1;
+        StringBuilder sb=new StringBuilder();
+        for(char ch:v.toCharArray()){
+            if(ch>='০'&&ch<='৯') sb.append((char)('0'+ch-'০'));
+            else sb.append(ch);
+        }
+        v=sb.toString().replace(" ","");
+        Fetcher.Result r=Fetcher.parsed(v,"input");
+        return r.ok?r.count:-1;
+    }
     long parseLong(String s){
-        try{ return Long.parseLong(s.trim().replace(",","")
-            .replace(" ","")); }catch(Exception e){ return 0; }
+        long v=parseCountInput(s);
+        return v<0?0:v;
     }
 
     // ---------- COUNT DIALOG ----------
@@ -1819,26 +2343,56 @@ public class MainActivity extends Activity {
             .setPositiveButton(t("Save","Save"),(d,w)->{
                 String txt=countIn.getText().toString().trim();
                 if(txt.isEmpty()){ toast(t("Count দিন","Enter a count")); return; }
-                long count=parseLong(txt);
-                if(existing==null){
-                    Db.get(this).upsertEntry(a.id,date[0],count,"manual");
-                }else{
-                    existing.date=date[0]; existing.count=count;
-                    existing.source="manual";
-                    Db.get(this).updateEntry(existing);
-                }
-                a.lastUpdated=System.currentTimeMillis();
-                a.lastSource="Manual";
-                Db.get(this).updateAccount(a);
-                dataChanged(); rebuild();
-                toast(t("Count Save হয়েছে ✅","Count saved ✅"));
+                long count=parseCountInput(txt);
+                if(count<0){ toast(t("Count সংখ্যাটি ঠিক নয়",
+                    "Count is not valid")); return; }
+                long prev=Db.current(es(a));
+                Runnable doSave=()->{
+                    if(existing==null){
+                        Db.get(this).upsertEntry(a.id,date[0],count,"manual");
+                    }else{
+                        Db.Entry copy=new Db.Entry();
+                        copy.id=existing.id; copy.accountId=existing.accountId;
+                        copy.date=date[0]; copy.count=count;
+                        copy.source="manual"; copy.created=existing.created;
+                        if(!Db.get(this).updateEntry(copy)){
+                            toast(t("ওই তারিখে আগেই একটি Count আছে — "
+                                +"আগে সেটা Edit করুন।",
+                                "That date already has a count — "
+                                +"edit that one instead."));
+                            return;
+                        }
+                    }
+                    a.lastUpdated=System.currentTimeMillis();
+                    a.lastSource="Manual";
+                    Db.get(this).updateAccount(a);
+                    dataChanged(); rebuild();
+                    toast(t("Count Save হয়েছে ✅","Count saved ✅"));
+                    if(Db.today().equals(date[0]))
+                        checkCountAlerts(a,prev,count);
+                };
+                // warn before replacing an existing day's count
+                Db.Entry clash=Db.get(this).entryOn(a.id,date[0]);
+                if(clash!=null&&(existing==null||clash.id!=existing.id)
+                        &&existing==null){
+                    confirm(t("আগের Count বদলে যাবে?",
+                        "Replace existing count?"),
+                        Prefs.dateLabel(this,date[0])+" • "
+                        +Prefs.fmt(this,clash.count)+" → "
+                        +Prefs.fmt(this,count),doSave);
+                }else doSave.run();
             })
             .setNegativeButton(t("বাতিল","Cancel"),null).show();
     }
 
     // ---------- UNDO BAR ----------
+    LinearLayout undoBar; Runnable undoTimer;
     void showUndo(String msg,Runnable undo){
+        if(undoBar!=null&&undoBar.getParent()!=null)
+            ((ViewGroup)undoBar.getParent()).removeView(undoBar);
+        if(undoTimer!=null) ui.removeCallbacks(undoTimer);
         final LinearLayout bar=row();
+        undoBar=bar;
         bar.setBackground(roundBg(pal.surface2,16,pal.gold));
         bar.setPadding(dp(16),dp(12),dp(10),dp(12));
         bar.addView(tv(msg,13,pal.text,false),lpW(1f));
@@ -1852,9 +2406,17 @@ public class MainActivity extends Activity {
         p.setMargins(dp(14),0,dp(14),dp(86));
         bar.setLayoutParams(p);
         root.addView(bar);
-        undoTv.setOnClickListener(v->{ root.removeView(bar); undo.run(); });
-        ui.postDelayed(()->{ try{ root.removeView(bar); }
-            catch(Exception ignored){} },6000);
+        undoTv.setOnClickListener(v->{
+            if(bar.getParent()!=null)
+                ((ViewGroup)bar.getParent()).removeView(bar);
+            if(undoTimer!=null) ui.removeCallbacks(undoTimer);
+            undo.run();
+        });
+        undoTimer=()->{ try{
+            if(bar.getParent()!=null)
+                ((ViewGroup)bar.getParent()).removeView(bar);
+        }catch(Exception ignored){} };
+        ui.postDelayed(undoTimer,6000);
     }
 
     // ---------- PROFILE + SETTINGS ----------
@@ -1950,6 +2512,16 @@ public class MainActivity extends Activity {
                 Prefs.sp(this).edit().putBoolean("auto_update",v).apply();
                 if(v) maybeRequestNotify();
                 Prefs.scheduleAll(this);
+            }));
+        rc.addView(switchRow("𝕏",
+            t("X Public API ব্যবহার","Use X public API"),
+            t("X-এর Count-এর জন্য তৃতীয় পক্ষের Public API (FxEmbed)-তে "
+              +"শুধু Username যাবে। বন্ধ করলে শুধু x.com দেখা হবে।",
+              "Sends only the username to a third-party public API "
+              +"(FxEmbed) for X counts. Off = x.com only."),
+            Prefs.sp(this).getBoolean("x_public_api",true),v->{
+                Prefs.sp(this).edit().putBoolean("x_public_api",v).apply();
+                Fetcher.useXPublicApi=v;
             }));
         String pending=UpdateChecker.pendingVersion(this);
         rc.addView(settingRow("⬆️",t("Update চেক করুন","Check for updates"),
@@ -2152,7 +2724,9 @@ public class MainActivity extends Activity {
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         File f=new File(getFilesDir(),"profile.jpg");
         if(f.exists()){
-            Bitmap bm=BitmapFactory.decodeFile(f.getAbsolutePath());
+            BitmapFactory.Options o=new BitmapFactory.Options();
+            o.inSampleSize=2;
+            Bitmap bm=BitmapFactory.decodeFile(f.getAbsolutePath(),o);
             if(bm!=null) iv.setImageBitmap(bm);
         }
         if(iv.getDrawable()==null){
@@ -2259,11 +2833,17 @@ public class MainActivity extends Activity {
                     profileBioIn.getText().toString().trim())
                 .apply();
             if(profileDraftPhoto!=null){
+                boolean saved=false;
                 try(FileOutputStream out=new FileOutputStream(
                         new File(getFilesDir(),"profile.jpg"))){
-                    profileDraftPhoto.compress(
+                    saved=profileDraftPhoto.compress(
                         Bitmap.CompressFormat.JPEG,88,out);
                 }catch(Exception ignored){}
+                if(!saved){
+                    toast(t("ছবি Save করা যায়নি — আবার চেষ্টা করুন।",
+                        "Photo could not be saved — try again."));
+                    return;
+                }
             }else if(profileDraftRemovePhoto){
                 new File(getFilesDir(),"profile.jpg").delete();
             }
@@ -2380,15 +2960,68 @@ public class MainActivity extends Activity {
         StringBuilder sh=new StringBuilder();
         for(byte b:salt) sh.append(String.format("%02x",b));
         Prefs.sp(this).edit()
-            .putString("lock_hash",sh+":"+hashPassword(sh.toString(),password))
+            .putString("lock_hash","v2:"+sh+":"
+                +pbkdf2(sh.toString(),password))
+            .remove("lock_fails").remove("lock_until")
             .apply();
+    }
+    private String pbkdf2(String saltHex,String password){
+        try{
+            byte[] salt=new byte[saltHex.length()/2];
+            for(int i=0;i<salt.length;i++)
+                salt[i]=(byte)Integer.parseInt(
+                    saltHex.substring(i*2,i*2+2),16);
+            javax.crypto.spec.PBEKeySpec spec=
+                new javax.crypto.spec.PBEKeySpec(
+                    password.toCharArray(),salt,120000,256);
+            byte[] hash=javax.crypto.SecretKeyFactory
+                .getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).getEncoded();
+            StringBuilder hex=new StringBuilder();
+            for(byte b:hash) hex.append(String.format("%02x",b));
+            return hex.toString();
+        }catch(Exception e){ return hashPassword(saltHex,password); }
     }
     boolean checkLockPassword(String password){
         String stored=Prefs.sp(this).getString("lock_hash","");
-        int i=stored.indexOf(':');
-        if(i<=0) return false;
-        String salt=stored.substring(0,i),hash=stored.substring(i+1);
-        return hash.equals(hashPassword(salt,password));
+        try{
+            if(stored.startsWith("v2:")){
+                String[] parts=stored.split(":");
+                if(parts.length!=3) return false;
+                return java.security.MessageDigest.isEqual(
+                    parts[2].getBytes(StandardCharsets.UTF_8),
+                    pbkdf2(parts[1],password)
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            int i=stored.indexOf(':');
+            if(i<=0) return false;
+            String salt=stored.substring(0,i),hash=stored.substring(i+1);
+            return java.security.MessageDigest.isEqual(
+                hash.getBytes(StandardCharsets.UTF_8),
+                hashPassword(salt,password)
+                    .getBytes(StandardCharsets.UTF_8));
+        }catch(Exception e){ return false; }
+    }
+    // brute-force lockout: 5 fails -> 30s, doubling to 15 min
+    long lockRemainingSec(){
+        long until=Prefs.sp(this).getLong("lock_until",0);
+        long left=(until-System.currentTimeMillis())/1000;
+        return Math.max(0,left);
+    }
+    void recordLockFail(){
+        int fails=Prefs.sp(this).getInt("lock_fails",0)+1;
+        android.content.SharedPreferences.Editor ed=
+            Prefs.sp(this).edit().putInt("lock_fails",fails);
+        if(fails>=5){
+            long wait=Math.min(900,30L<<(Math.min(5,fails-5)));
+            ed.putLong("lock_until",
+                System.currentTimeMillis()+wait*1000);
+        }
+        ed.apply();
+    }
+    void recordLockSuccess(){
+        Prefs.sp(this).edit().remove("lock_fails")
+            .remove("lock_until").apply();
     }
     EditText passwordInput(String hint){
         EditText e=input(hint,"",InputType.TYPE_CLASS_TEXT
@@ -2471,8 +3104,14 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.WRAP_CONTENT);
         pp.setMargins(0,dp(14),0,0); primary.setLayoutParams(pp);
         primary.setOnClickListener(v->{
+            if(fCur!=null&&lockRemainingSec()>0){
+                err.setText(t("⏳ অনেকবার ভুল হয়েছে — কিছুক্ষণ অপেক্ষা করুন।",
+                    "⏳ Too many wrong tries — wait a bit."));
+                return;
+            }
             if(fCur!=null&&!checkLockPassword(
                     fCur.getText().toString())){
+                recordLockFail();
                 err.setText(t("❌ বর্তমান Password ভুল।",
                     "❌ Current password is wrong."));
                 return;
@@ -2531,7 +3170,17 @@ public class MainActivity extends Activity {
         TextView err=tv("",13,pal.red,true);
         fc.addView(err);
         Runnable unlock=()->{
+            long wait=lockRemainingSec();
+            if(wait>0){
+                err.setText(t("⏳ অনেকবার ভুল হয়েছে — ",
+                    "⏳ Too many wrong tries — ")
+                    +Prefs.num(this,String.valueOf(wait))
+                    +t(" সেকেন্ড পর আবার চেষ্টা করুন।",
+                       " seconds before trying again."));
+                return;
+            }
             if(checkLockPassword(passIn.getText().toString())){
+                recordLockSuccess();
                 screen=SCR_MAIN; rebuild();
                 // pending update popup may show now
                 String pending=UpdateChecker.pendingVersion(this);
@@ -2539,8 +3188,14 @@ public class MainActivity extends Activity {
                         Prefs.sp(this).getString("dismissed_version","")))
                     ui.postDelayed(this::showUpdatePopup,600);
             }else{
-                err.setText(t("❌ Password ভুল — আবার চেষ্টা করুন।",
-                    "❌ Wrong password — try again."));
+                recordLockFail();
+                long w2=lockRemainingSec();
+                err.setText(w2>0
+                    ?t("⏳ অনেকবার ভুল হয়েছে — ","⏳ Too many wrong tries — ")
+                        +Prefs.num(this,String.valueOf(w2))
+                        +t(" সেকেন্ড অপেক্ষা করুন।"," seconds wait.")
+                    :t("❌ Password ভুল — আবার চেষ্টা করুন।",
+                       "❌ Wrong password — try again."));
                 passIn.setText("");
             }
         };
@@ -2572,7 +3227,7 @@ public class MainActivity extends Activity {
             {"👤💼",t("Personal ও Business","Personal & Business"),
              t("প্রতিটি Account Personal বা Business; Home-এ আলাদা মোট ও Grand Total।",
                "Every account is Personal or Business; separate totals plus grand total on Home.")},
-            {"⟳",t("Auto Fetch (Real-time)","Auto Fetch (Real-time)"),
+            {"⟳",t("Auto Fetch","Auto Fetch"),
              t("Telegram ও YouTube-এর Public Count Login/API ছাড়াই নিজে নিজে আসে। বাকি Platform-এ চেষ্টা হয়, না হলে Manual — সৎভাবে জানানো হয়।",
                "Telegram & YouTube public counts fetch automatically, no login/API key. Other platforms are tried honestly with manual fallback.")},
             {"⏱️",t("Auto Refresh ও Notification","Auto Refresh & Notifications"),
@@ -2616,6 +3271,21 @@ public class MainActivity extends Activity {
             {"📱",t("Home Widget","Home Widget"),
              t("Home Screen-এ মোট Followers ও আজকের পরিবর্তন; এক চাপে Count যোগ।",
                "Total followers and today's change on your home screen; one-tap add count.")},
+            {"📊",t("Dashboard","Dashboard"),
+             t("সব Account এক নজরে — মোট, আজ/সপ্তাহ/মাস, Goal Progress ও আনুমানিক Value।",
+               "All accounts at a glance — totals, today/week/month, goal progress and estimated value.")},
+            {"⚖️",t("দুটি Account তুলনা","Compare Two Accounts"),
+             t("Stats-এ যেকোনো দুটি Account-এর Followers, Growth, Goal ও Value পাশাপাশি, Graphসহ।",
+               "In Stats, compare any two accounts side by side with a dual graph.")},
+            {"👀",t("Watchlist","Watchlist"),
+             t("অন্যের Account আলাদা করে Track করুন — নিজের মোটে যোগ হবে না।",
+               "Track other people's accounts separately — not counted in your total.")},
+            {"💰",t("আনুমানিক Page Value","Estimated Page Value"),
+             t("Followers অনুযায়ী আনুমানিক দাম (নিজের Rate-ও বসানো যায়) — শুধু ধারণা, আসল দাম নয়।",
+               "Rough value estimate from followers (own rate allowed) — an idea, not a real price.")},
+            {"🏆",t("Milestone ও হঠাৎ পরিবর্তন Alert","Milestone & Sudden Alerts"),
+             t("1K/10K-সহ Milestone পূর্ণ হলে ও হঠাৎ বড় বাড়া/কমা হলে Notification।",
+               "Notification when a milestone (1K/10K…) is reached or counts suddenly jump/drop.")},
             {"🔒",t("Offline ও Private","Offline & Private"),
              t("সব Data ফোনেই থাকে। Internet শুধু Public Count ও Update Check-এর জন্য।",
                "All data stays on your phone. Internet only for public counts and update checks.")},
@@ -2636,21 +3306,26 @@ public class MainActivity extends Activity {
         String txt=t(
             "My Social Tracker আপনার সব Data (Account, Follower Count, "
             +"History, Profile) শুধু আপনার ফোনের ভেতরেই রাখে (SQLite Database)।\n\n"
-            +"• কোনো Server-এ Data পাঠানো হয় না।\n"
-            +"• Internet ব্যবহার হয় শুধু দুটি কাজে: (১) Telegram/YouTube ইত্যাদির "
-            +"Public Page থেকে Follower Count আনা (Login বা Password লাগে না), "
-            +"(২) GitHub থেকে App Update আছে কিনা দেখা ও Download করা।\n"
+            +"• আপনার Account/History কোনো Server-এ পাঠানো হয় না।\n"
+            +"• Internet ব্যবহার হয়: (১) Telegram/YouTube ইত্যাদির "
+            +"Public Page থেকে Follower Count আনা (Login বা Password লাগে না) — "
+            +"এতে শুধু ওই Channel-এর Username/Link ওই Platform-এর কাছে যায়; "
+            +"X-এর জন্য তৃতীয় পক্ষের Public API (FxEmbed) ব্যবহার হতে পারে "
+            +"(Settings থেকে বন্ধ করা যায়), "
+            +"(২) GitHub থেকে App Update দেখা ও Download করা।\n"
             +"• Backup শুধু আপনার বাছাই করা Folder-এ যাবে।\n"
             +"• Password Lock বসালে Password শুধু Hash হিসেবে ফোনে থাকে, Backup-এ যায় না।\n"
             +"• App মুছে ফেললে Data-ও মুছে যাবে — তাই মাঝে মাঝে Backup নিন।\n"
             +"• কোনো বিজ্ঞাপন বা Tracking নেই।",
             "My Social Tracker keeps all your data (accounts, follower "
             +"counts, history, profile) only on your phone (SQLite).\n\n"
-            +"• Nothing is sent to any server.\n"
-            +"• Internet is used only for: (1) fetching follower counts "
+            +"• Your accounts/history are never sent to any server.\n"
+            +"• Internet is used for: (1) fetching follower counts "
             +"from public pages like Telegram/YouTube (no login or "
-            +"password), (2) checking GitHub for app updates and "
-            +"downloading them.\n"
+            +"password) — only that channel's username/link goes to "
+            +"that platform; for X a third-party public API (FxEmbed) "
+            +"may be used (can be turned off in Settings), "
+            +"(2) checking GitHub for app updates and downloading them.\n"
             +"• Backups go only to the folder you choose.\n"
             +"• If you set a password lock, only its hash stays on the phone; it is never in backups.\n"
             +"• Uninstalling deletes the data — take backups sometimes.\n"
@@ -2704,8 +3379,14 @@ public class MainActivity extends Activity {
     }
 
     // ---------- REFRESH UI ----------
-    /** Refresh one account (only!=null) or all auto accounts. */
+    /** Refresh one account (only!=null) or all auto accounts.
+     *  Parallel + cancellable; NO result popup afterwards — the
+     *  screen simply updates, with a short toast summary. */
     void refreshAllUi(Db.Account only){
+        if(Fetcher.isRefreshing()){
+            toast(t("Refresh চলছে…","Refresh already running…"));
+            return;
+        }
         List<Db.Account> targets=new ArrayList<>();
         if(only!=null) targets.add(only);
         else for(Db.Account a:accounts)
@@ -2724,6 +3405,8 @@ public class MainActivity extends Activity {
                    +"(Telegram/YouTube work best)."));
             return;
         }
+        Fetcher.useXPublicApi=Prefs.sp(this)
+            .getBoolean("x_public_api",true);
         LinearLayout box=col(); box.setPadding(dp(20),dp(10),dp(20),dp(6));
         ProgressBar pb=new ProgressBar(this,null,
             android.R.attr.progressBarStyleHorizontal);
@@ -2731,66 +3414,61 @@ public class MainActivity extends Activity {
         pb.setProgressTintList(android.content.res.ColorStateList
             .valueOf(pal.accent));
         box.addView(pb);
-        TextView status=tv(t("Public Page থেকে Count আনা হচ্ছে…",
-            "Fetching counts from public pages…"),13,pal.muted,false);
+        TextView status=tv(t("Count আনা হচ্ছে… ০/",
+            "Fetching counts… 0/")
+            +Prefs.num(this,String.valueOf(targets.size())),
+            13,pal.muted,false);
         status.setPadding(0,dp(10),0,0); box.addView(status);
+        final Fetcher.CancelToken token=new Fetcher.CancelToken();
+        refreshToken=token;
         AlertDialog dialog=dlg()
             .setTitle(t("⟳ Refresh হচ্ছে","⟳ Refreshing"))
-            .setView(box).setCancelable(false).create();
+            .setView(box).setCancelable(false)
+            .setNegativeButton(t("বাতিল","Cancel"),
+                (d,w)->token.cancel())
+            .create();
         dialog.show();
         new Thread(()->{
-            List<String> lines=new ArrayList<>();
-            int done=0;
-            for(Db.Account a:targets){
-                // exact name + picture repair alongside the count
-                String hh=Fetcher.handle(a.platform,a.username);
-                if(!hh.isEmpty()&&(a.imageUrl==null||a.imageUrl.isEmpty()
-                        ||a.name.equals(Fetcher.prettyName(hh)))){
-                    Fetcher.LinkInfo li=new Fetcher.LinkInfo();
-                    li.isLink=true; li.platform=a.platform;
-                    li.username=hh; li.url="";
-                    Fetcher.fetchLinkInfo(li);
-                    boolean ch=false;
-                    if(!li.name.isEmpty()
-                            &&a.name.equals(Fetcher.prettyName(hh))){
-                        a.name=li.name; ch=true;
+            Fetcher.RefreshOutcome o=Fetcher.refreshAccounts(
+                this,targets,new Fetcher.Progress(){
+                    public void onOne(String name,Fetcher.Result r){}
+                    public void onProgress(int done,int total,String name){
+                        ui.post(()->{
+                            pb.setProgress(done);
+                            status.setText(name+" • "
+                                +Prefs.num(MainActivity.this,
+                                    String.valueOf(done))+"/"
+                                +Prefs.num(MainActivity.this,
+                                    String.valueOf(total)));
+                        });
                     }
-                    if((a.imageUrl==null||a.imageUrl.isEmpty())
-                            &&!li.imageUrl.isEmpty()){
-                        a.imageUrl=li.imageUrl; ch=true;
-                    }
-                    if(ch) Db.get(this).updateAccount(a);
-                }
-                Fetcher.Result r=Fetcher.fetch(a);
-                if(r.ok){
-                    long delta=Fetcher.apply(this,a,r);
-                    String line="✅ "+a.name+" ("+a.platform+"): "
-                        +Prefs.fmt(this,r.count)
-                        +(r.approx?t(" (আনুমানিক)"," (approx)"):"")
-                        +(delta!=Long.MIN_VALUE&&delta!=0
-                            ?"  "+changeText(delta):"");
-                    lines.add(line);
-                }else{
-                    lines.add("⚠️ "+a.name+" ("+a.platform+"): "
-                        +t("আনা যায়নি — শেষ Count-ই আছে। ",
-                           "could not fetch — keeping last count. ")
-                        +"("+r.error+")");
-                }
-                done++;
-                final int d=done;
-                ui.post(()->{ pb.setProgress(d);
-                    status.setText(a.name+" …"); });
-            }
+                },token);
             Prefs.sp(this).edit()
-                .putLong("last_bg_refresh",System.currentTimeMillis()).apply();
+                .putLong("last_bg_refresh",System.currentTimeMillis())
+                .apply();
             ui.post(()->{
-                dialog.dismiss();
+                try{ dialog.dismiss(); }catch(Exception ignored){}
                 dataChanged(); rebuild();
-                StringBuilder sb=new StringBuilder();
-                for(String l:lines){ if(sb.length()>0)sb.append("\n\n"); sb.append(l); }
-                dlg().setTitle(t("⟳ Refresh শেষ","⟳ Refresh done"))
-                    .setMessage(sb.toString())
-                    .setPositiveButton(t("ঠিক আছে","OK"),null).show();
+                if(o.cancelled)
+                    toast(t("Refresh বাতিল করা হয়েছে।",
+                        "Refresh cancelled."));
+                else if(o.failed==0)
+                    toast(t("Refresh শেষ ✅ ","Refresh done ✅ ")
+                        +Prefs.num(this,String.valueOf(o.ok))
+                        +t("টি Account আপডেট হয়েছে।",
+                           " accounts updated."));
+                else
+                    toast(t("Refresh শেষ: ","Refresh done: ")
+                        +Prefs.num(this,String.valueOf(o.ok))
+                        +t("টি হয়েছে, "," ok, ")
+                        +Prefs.num(this,String.valueOf(o.failed))
+                        +t("টি আনা যায়নি (শেষ Count-ই আছে)।",
+                           " could not be fetched (last count kept)."));
+                for(String al:o.alerts)
+                    Prefs.notify(this,Prefs.CH_CHANGES,
+                        7400+(int)(System.currentTimeMillis()%400),
+                        t("Followers Alert ⚡","Followers alert ⚡"),al);
+                if(!o.alerts.isEmpty()) toast(o.alerts.get(0));
             });
         },"manual-refresh").start();
     }
@@ -2811,6 +3489,9 @@ public class MainActivity extends Activity {
             o.put("goal",a.goal); o.put("autoFetch",a.autoFetch);
             o.put("lastUpdated",a.lastUpdated); o.put("lastSource",a.lastSource);
             o.put("imageUrl",a.imageUrl==null?"":a.imageUrl);
+            o.put("watchlist",a.watchlist);
+            o.put("valuePer1000",a.valuePer1000);
+            o.put("created",a.created);
             JSONArray esArr=new JSONArray();
             for(Db.Entry e:Db.get(this).entries(a.id)){
                 JSONObject eo=new JSONObject();
@@ -2862,6 +3543,9 @@ public class MainActivity extends Activity {
     }
     /** Find (or create) the backup file inside the chosen folder. */
     Uri backupFileUri(boolean create) throws Exception{
+        return backupNamedUri(BACKUP_FILE,create);
+    }
+    Uri backupNamedUri(String name,boolean create) throws Exception{
         String uriStr=backupFolderUri();
         if(uriStr.isEmpty()) return null;
         Uri tree=Uri.parse(uriStr);
@@ -2873,7 +3557,7 @@ public class MainActivity extends Activity {
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME},
                 null,null,null)){
             if(cur!=null) while(cur.moveToNext()){
-                if(BACKUP_FILE.equals(cur.getString(1)))
+                if(name.equals(cur.getString(1)))
                     return DocumentsContract.buildDocumentUriUsingTree(
                         tree,cur.getString(0));
             }
@@ -2881,19 +3565,38 @@ public class MainActivity extends Activity {
         if(!create) return null;
         Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,treeDocId);
         return DocumentsContract.createDocument(getContentResolver(),
-            parent,"application/json",BACKUP_FILE);
+            parent,"application/json",name);
     }
     /** Write latest data to the chosen folder. True on success. */
     boolean writeBackupToFolder(){
         synchronized(backupLock){
             try{
+                if(!dbError.isEmpty()) return false;
+                // build + validate BEFORE touching the existing file
+                String json=buildBackupJson();
+                JSONObject check=new JSONObject(json);
+                if(check.optJSONArray("accounts")==null) return false;
                 Uri file=backupFileUri(true);
                 if(file==null) return false;
+                // keep the previous backup as -prev (best effort)
+                try{
+                    String old=readAll(file);
+                    if(old!=null&&old.length()>10){
+                        Uri prev=backupNamedUri(
+                            "MySocialTracker-backup-prev.json",true);
+                        if(prev!=null) try(OutputStream po=
+                                getContentResolver()
+                                    .openOutputStream(prev,"wt")){
+                            if(po!=null) po.write(old
+                                .getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
+                }catch(Exception ignored){}
                 try(OutputStream out=getContentResolver()
                         .openOutputStream(file,"wt")){
                     if(out==null) return false;
-                    out.write(buildBackupJson()
-                        .getBytes(StandardCharsets.UTF_8));
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
                 }
                 Prefs.sp(this).edit()
                     .putLong("last_backup_at",System.currentTimeMillis())
@@ -2962,57 +3665,104 @@ public class MainActivity extends Activity {
             "Could not open file picker")); }
     }
     void doImport(String json){
+        // Validate EVERYTHING first; only then replace atomically.
+        // A bad file can never wipe current data.
+        final List<Db.Account> accs=new ArrayList<>();
+        final List<List<Db.Entry>> allEs=new ArrayList<>();
+        final JSONObject root;
         try{
-            JSONObject root=new JSONObject(json);
-            JSONArray accs=root.optJSONArray("accounts");
-            if(accs==null) throw new Exception("no accounts");
-            confirm(t("Backup Restore করবেন?","Restore backup?"),
-                t("বর্তমান সব Account ও History বদলে Backup-এর Data আসবে ("
-                  ,"Current accounts & history will be replaced (")
-                +accs.length()+t("টি Account)।"," accounts)."),()->{
+            root=new JSONObject(json);
+            JSONArray arr=root.optJSONArray("accounts");
+            if(arr==null) throw new Exception("no accounts");
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            for(int i=0;i<arr.length();i++){
+                JSONObject o=arr.optJSONObject(i);
+                if(o==null) throw new Exception("bad account "+i);
+                Db.Account a=new Db.Account();
+                a.platform=o.optString("platform","Other");
+                boolean known=false;
+                for(String p:Db.PLATFORMS) if(p.equals(a.platform)) known=true;
+                if(!known) a.platform="Other";
+                a.name=o.optString("name","").trim();
+                a.username=o.optString("username","").trim();
+                if(a.name.isEmpty()&&a.username.isEmpty())
+                    throw new Exception("empty account");
+                if(a.name.isEmpty()) a.name=a.username;
+                a.category=Db.BUSINESS.equals(o.optString("category",""))
+                    ?Db.BUSINESS:Db.PERSONAL;
+                a.goal=Math.max(0,o.optLong("goal",0));
+                a.autoFetch=o.optInt("autoFetch",1)==0?0:1;
+                a.lastUpdated=Math.max(0,o.optLong("lastUpdated",0));
+                a.lastSource=o.optString("lastSource","");
+                a.imageUrl=o.optString("imageUrl","");
+                if(!a.imageUrl.startsWith("http")) a.imageUrl="";
+                a.watchlist=o.optInt("watchlist",0)==0?0:1;
+                a.valuePer1000=Math.max(0,o.optDouble("valuePer1000",0));
+                a.created=Math.max(0,o.optLong("created",0));
+                String key=a.platform+"|"+Fetcher.handle(a.platform,
+                    a.username).toLowerCase(Locale.US);
+                if(!Fetcher.handle(a.platform,a.username).isEmpty()
+                        &&!seen.add(key)) continue; // skip duplicates
+                List<Db.Entry> es=new ArrayList<>();
+                JSONArray esArr=o.optJSONArray("entries");
+                if(esArr!=null) for(int j=0;j<esArr.length();j++){
+                    JSONObject eo=esArr.optJSONObject(j);
+                    if(eo==null) continue;
+                    String date=eo.optString("date","");
+                    long count=eo.optLong("count",-1);
+                    if(!Db.validDate(date)||count<0) continue;
+                    Db.Entry e=new Db.Entry();
+                    e.date=date; e.count=count;
+                    e.source="auto".equals(eo.optString("source",""))
+                        ?"auto":"manual";
+                    es.add(e);
+                }
+                accs.add(a); allEs.add(es);
+            }
+        }catch(Exception e){
+            toast(t("এটি My Social Tracker-এর ঠিক Backup File নয় — "
+                +"বর্তমান Data অপরিবর্তিত আছে।",
+                "Not a valid My Social Tracker backup — "
+                +"your current data is unchanged."));
+            return;
+        }
+        long exportedAt=root.optLong("exportedAt",0);
+        confirm(t("Backup Restore করবেন?","Restore backup?"),
+            t("বর্তমান সব Account ও History বদলে Backup-এর Data আসবে (",
+              "Current accounts & history will be replaced (")
+            +Prefs.num(this,String.valueOf(accs.size()))
+            +t("টি Account"," accounts")
+            +(exportedAt>0?", "+Prefs.timeLabel(this,exportedAt):"")
+            +t(")। Restore-এর আগের Data App-এর ভেতরে সুরক্ষিত থাকবে।",
+               "). Your pre-restore data is kept safely in the app."),
+            ()->{
                 try{
-                    Db.get(this).clearAll();
-                    for(int i=0;i<accs.length();i++){
-                        JSONObject o=accs.optJSONObject(i);
-                        if(o==null) continue;
-                        Db.Account a=new Db.Account();
-                        a.platform=o.optString("platform","Other");
-                        a.name=o.optString("name","");
-                        a.username=o.optString("username","");
-                        a.category=o.optString("category",Db.PERSONAL);
-                        a.goal=o.optLong("goal",0);
-                        a.autoFetch=o.optInt("autoFetch",1);
-                        a.lastUpdated=o.optLong("lastUpdated",0);
-                        a.lastSource=o.optString("lastSource","");
-                        a.imageUrl=o.optString("imageUrl","");
-                        a.id=Db.get(this).addAccount(a);
-                        JSONArray esArr=o.optJSONArray("entries");
-                        if(esArr!=null) for(int j=0;j<esArr.length();j++){
-                            JSONObject eo=esArr.optJSONObject(j);
-                            if(eo==null) continue;
-                            String date=eo.optString("date","");
-                            if(Db.parseDate(date)==0) continue;
-                            Db.get(this).upsertEntry(a.id,date,
-                                eo.optLong("count",0),
-                                eo.optString("source","manual"));
+                    // safety snapshot of current data before replacing
+                    try{
+                        File snap=new File(getFilesDir(),
+                            "pre-restore-backup.json");
+                        try(FileOutputStream out=new FileOutputStream(snap)){
+                            out.write(buildBackupJson()
+                                .getBytes(StandardCharsets.UTF_8));
                         }
-                    }
+                    }catch(Exception ignored){}
+                    Db.get(this).replaceAll(accs,allEs);
                     if(root.has("profileName")) Prefs.sp(this).edit()
                         .putString("profile_name",
                             root.optString("profileName",""))
                         .putString("profile_bio",
                             root.optString("profileBio","")).apply();
+                    // do NOT auto-backup over the folder copy right
+                    // after restore (it would destroy the newer backup)
+                    suppressAutoBackupOnce=true;
                     dataChanged(); screen=SCR_MAIN; tab=TAB_HOME; rebuild();
-                    toast(t("Backup Restore হয়েছে ✅","Backup restored ✅"));
+                    toast(t("Backup Restore হয়েছে ✅",
+                        "Backup restored ✅"));
                 }catch(Exception e){
-                    toast(t("Restore করা যায়নি — File ঠিক আছে কিনা দেখুন।",
-                        "Restore failed — check the file."));
+                    toast(t("Restore করা যায়নি — বর্তমান Data ঠিক আছে।",
+                        "Restore failed — your current data is intact."));
                 }
             });
-        }catch(Exception e){
-            toast(t("এটি My Social Tracker-এর Backup File নয়।",
-                "This is not a My Social Tracker backup file."));
-        }
     }
 
     // ---------- UPDATE POPUP ----------
@@ -3095,7 +3845,10 @@ public class MainActivity extends Activity {
         status.setPadding(0,dp(10),0,0); box.addView(status);
         AlertDialog dialog=dlg()
             .setTitle(t("⬆️ Update Download","⬆️ Downloading update"))
-            .setView(box).setCancelable(false).create();
+            .setView(box).setCancelable(false)
+            .setNegativeButton(t("বাতিল","Cancel"),
+                (d,w)->UpdateChecker.cancelDownload())
+            .create();
         dialog.show();
         UpdateChecker.download(this,new UpdateChecker.DownloadCb(){
             public void onProgress(int pct){
@@ -3151,12 +3904,48 @@ public class MainActivity extends Activity {
         }else if(req==103){ // profile photo from Gallery (staged)
             new Thread(()->{
                 try{
+                    // bounds first: never decode a full-size photo
+                    BitmapFactory.Options bounds=
+                        new BitmapFactory.Options();
+                    bounds.inJustDecodeBounds=true;
+                    try(InputStream in=getContentResolver()
+                            .openInputStream(uri)){
+                        BitmapFactory.decodeStream(in,null,bounds);
+                    }
+                    if(bounds.outWidth<=0) throw new Exception("bad image");
+                    int sample=1;
+                    while(Math.max(bounds.outWidth,bounds.outHeight)
+                            /sample>1024) sample*=2;
+                    BitmapFactory.Options o=new BitmapFactory.Options();
+                    o.inSampleSize=sample;
                     Bitmap bm;
                     try(InputStream in=getContentResolver()
                             .openInputStream(uri)){
-                        bm=BitmapFactory.decodeStream(in);
+                        bm=BitmapFactory.decodeStream(in,null,o);
                     }
                     if(bm==null) throw new Exception("bad image");
+                    // honour EXIF rotation
+                    try(InputStream in=getContentResolver()
+                            .openInputStream(uri)){
+                        android.media.ExifInterface ex=
+                            new android.media.ExifInterface(in);
+                        int ori=ex.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL);
+                        int deg=ori==android.media.ExifInterface
+                                .ORIENTATION_ROTATE_90?90
+                            :ori==android.media.ExifInterface
+                                .ORIENTATION_ROTATE_180?180
+                            :ori==android.media.ExifInterface
+                                .ORIENTATION_ROTATE_270?270:0;
+                        if(deg!=0){
+                            android.graphics.Matrix m=
+                                new android.graphics.Matrix();
+                            m.postRotate(deg);
+                            bm=Bitmap.createBitmap(bm,0,0,
+                                bm.getWidth(),bm.getHeight(),m,true);
+                        }
+                    }catch(Exception ignored){}
                     int max=512;
                     float scale=Math.min(1f,
                         (float)max/Math.max(bm.getWidth(),bm.getHeight()));
@@ -3181,8 +3970,13 @@ public class MainActivity extends Activity {
     String readAll(Uri uri) throws Exception{
         try(InputStream in=getContentResolver().openInputStream(uri);
             ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            if(in==null) throw new Exception("no stream");
             byte[] buf=new byte[8192]; int n;
-            while((n=in.read(buf))!=-1) out.write(buf,0,n);
+            while((n=in.read(buf))!=-1){
+                out.write(buf,0,n);
+                if(out.size()>20_000_000)
+                    throw new Exception("file too large");
+            }
             return out.toString("UTF-8");
         }
     }

@@ -39,6 +39,7 @@ public class SocialWidget extends AppWidgetProvider {
                 if(ids.length==0) return;
                 long total=0,today=0; boolean anyToday=false;
                 for(Db.Account a:Db.get(app).accounts()){
+                    if(a.watchlist!=0) continue; // own total only
                     List<Db.Entry> es=Db.get(app).entries(a.id);
                     total+=Db.current(es);
                     long tc=Db.todayChange(es);
@@ -61,14 +62,15 @@ public class SocialWidget extends AppWidgetProvider {
                     int accent=accents[Math.max(0,Math.min(3,
                         Prefs.accent(app)))];
                     boolean light="light".equals(th);
-                    v.setInt(R.id.widget_root,"setBackgroundColor",
-                        light?0xFFF4F7EC:"mid".equals(th)?0xFF1A5C3A:0xFF0A2E1F);
-                    v.setTextColor(R.id.widget_title,accent);
+                    // keep the rounded drawable; only tint via text
+                    // colours (setBackgroundColor killed the corners)
+                    v.setTextColor(R.id.widget_title,
+                        light?accent:0xFFE8C766);
                     v.setTextColor(R.id.widget_total,
                         light?0xFF123524:0xFFFFF8E7);
                     v.setTextColor(R.id.widget_change,
                         light?0xFF5C6B4A:0xFFC9BFA3);
-                    v.setInt(R.id.widget_add,"setBackgroundColor",accent);
+                    v.setTextColor(R.id.widget_add,0xFFFFFFFF);
                     Intent open=new Intent(app,MainActivity.class);
                     open.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
                         |Intent.FLAG_ACTIVITY_SINGLE_TOP);

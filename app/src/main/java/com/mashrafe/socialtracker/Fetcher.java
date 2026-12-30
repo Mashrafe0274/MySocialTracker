@@ -31,7 +31,35 @@ public class Fetcher {
         public boolean ok; public long count=-1; public boolean approx;
         public String source="",error="";
     }
-    public interface Progress{ void onOne(String name,Result r); }
+    public interface Progress{
+        void onOne(String name,Result r);
+        default void onProgress(int done,int total,String name){}
+    }
+    // ---- cancellation + overlap guard (v1.5) ----
+    public static class CancelToken{
+        public volatile boolean cancelled;
+        final java.util.Set<HttpURLConnection> conns=
+            java.util.Collections.synchronizedSet(
+                new java.util.HashSet<>());
+        public void cancel(){
+            cancelled=true;
+            synchronized(conns){
+                for(HttpURLConnection c:new ArrayList<>(conns))
+                    try{ c.disconnect(); }catch(Exception ignored){}
+            }
+        }
+    }
+    private static final ThreadLocal<CancelToken> TL=new ThreadLocal<>();
+    public static void setToken(CancelToken t){ TL.set(t); }
+    public static boolean isCancelled(){
+        CancelToken t=TL.get(); return t!=null&&t.cancelled;
+    }
+    private static final java.util.concurrent.atomic.AtomicBoolean
+        REFRESHING=new java.util.concurrent.atomic.AtomicBoolean(false);
+    public static boolean isRefreshing(){ return REFRESHING.get(); }
+    /** User setting: allow the third-party X public API (FxEmbed).
+     *  Off = only x.com itself is contacted. */
+    public static volatile boolean useXPublicApi=true;
 
     /** Platforms where public fetch is realistically expected to work. */
     public static boolean reliable(String platform){
@@ -200,14 +228,17 @@ public class Fetcher {
                         li.username=seg[1];
                     else if(!reserved(f,"watch","reel","reels","share",
                             "login","photo","photos","videos","events",
-                            "marketplace","gaming","stories"))
+                            "marketplace","gaming","stories","groups",
+                            "pages","people","profile.php","search",
+                            "notifications","messages","settings"))
                         li.username=f;
                 }
                 break;
             case "instagram.com": case "instagr.am":
                 li.platform="Instagram";
                 if(seg.length>0&&!reserved(seg[0],"p","reel","reels",
-                        "stories","explore","accounts","direct","tv"))
+                        "stories","explore","accounts","direct","tv",
+                        "challenge","music","live"))
                     li.username=seg[0];
                 break;
             case "tiktok.com": case "vm.tiktok.com": case "vt.tiktok.com":
@@ -227,28 +258,39 @@ public class Fetcher {
         return li;
     }
 
+    static String enc(String seg){
+        try{ return java.net.URLEncoder.encode(seg,"UTF-8")
+                .replace("+","%20"); }
+        catch(Exception e){ return seg; }
+    }
     /** Public page URL for a parsed link (title fetch target). */
     private static String publicUrl(LinkInfo li){
         String u=li.username;
         switch(li.platform){
             case "Telegram":
-                return u.isEmpty()?li.url:"https://t.me/"+u;
+                return u.isEmpty()?li.url:"https://t.me/"+enc(u);
             case "X":
-                return u.isEmpty()?li.url:"https://x.com/"+u;
+                return u.isEmpty()?li.url:"https://x.com/"+enc(u);
             case "YouTube":
                 if(u.isEmpty()) return li.url;
-                return "https://www.youtube.com/"
-                    +(u.startsWith("@")||u.contains("/")?u:"@"+u);
+                String path=u.startsWith("@")||u.contains("/")?u:"@"+u;
+                StringBuilder sb=new StringBuilder();
+                for(String seg:path.split("/")){
+                    if(sb.length()>0) sb.append('/');
+                    sb.append(seg.startsWith("@")?"@"+enc(seg.substring(1))
+                        :enc(seg));
+                }
+                return "https://www.youtube.com/"+sb;
             case "Facebook":
                 if(u.isEmpty()) return li.url;
                 if(u.matches("\\d+"))
                     return "https://www.facebook.com/profile.php?id="+u;
-                return "https://www.facebook.com/"+u;
+                return "https://www.facebook.com/"+enc(u);
             case "Instagram":
                 return u.isEmpty()?li.url
-                    :"https://www.instagram.com/"+u+"/";
+                    :"https://www.instagram.com/"+enc(u)+"/";
             case "TikTok":
-                return u.isEmpty()?li.url:"https://www.tiktok.com/@"+u;
+                return u.isEmpty()?li.url:"https://www.tiktok.com/@"+enc(u);
             default:
                 return li.url;
         }
@@ -348,8 +390,14 @@ public class Fetcher {
         Matcher m=Pattern.compile("\""+key+"\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
             .matcher(json);
         if(!m.find()) return "";
-        return htmlUnescape(m.group(1).replace("\\/","/")
-            .replace("\\\"","\""));
+        String v=m.group(1).replace("\\/","/").replace("\\\"","\"")
+            .replace("\\n"," ").replace("\\\\","\\");
+        Matcher um=Pattern.compile("\\\\u([0-9a-fA-F]{4})").matcher(v);
+        StringBuffer sb=new StringBuffer();
+        while(um.find()) um.appendReplacement(sb,Matcher.quoteReplacement(
+            String.valueOf((char)Integer.parseInt(um.group(1),16))));
+        um.appendTail(sb);
+        return htmlUnescape(sb.toString());
     }
     static long jsonLong(String json,String key){
         Matcher m=Pattern.compile("\""+key+"\"\\s*:\\s*(\\d+)").matcher(json);
@@ -358,19 +406,19 @@ public class Fetcher {
     }
     /** Fill li from X public APIs. True if count found. */
     static boolean fetchXPublic(LinkInfo li){
+        if(!useXPublicApi) return false;
         String h=handle("X",li.username);
         if(h.isEmpty()) return false;
         String[] urls={
-            "https://api.fxtwitter.com/2/profile/"+h,
-            "https://api.fxtwitter.com/"+h,
+            "https://api.fxtwitter.com/2/profile/"+enc(h),
             "https://cdn.syndication.twimg.com/widgets/followbutton/"
-                +"info.json?lang=en&screen_names="+h};
+                +"info.json?lang=en&screen_names="+enc(h)};
         for(String url:urls){
             if(li.count>=0&&!li.name.isEmpty()&&!li.imageUrl.isEmpty())
                 break;
             try{
                 String json=getCapped(url,400_000,null,
-                    "MySocialTracker/1.3 (Android)");
+                    "MySocialTracker/1.5 (Android)");
                 if(json==null||json.trim().isEmpty()) continue;
                 long followers=jsonLong(json,"followers");
                 if(followers<0) followers=jsonLong(json,"followers_count");
@@ -403,17 +451,19 @@ public class Fetcher {
         // two passes: Telegram sometimes serves a bare page with
         // no name/picture/count; a short pause + retry fixes it
         for(int pass=0;pass<2;pass++){
+         if(isCancelled()) break;
          if(pass>0){
             if(!li.name.isEmpty()&&!li.imageUrl.isEmpty()&&li.count>=0)
                 break;
-            try{ Thread.sleep(1200); }catch(Exception ignored){}
+            if(!"Telegram".equals(li.platform)) break;
+            try{ Thread.sleep(600); }catch(Exception ignored){}
          }
          for(String ua:uasFor(li.platform)){
             if(!li.name.isEmpty()&&!li.imageUrl.isEmpty()&&li.count>=0)
                 break;
             try{
                 String[] finalUrl=new String[1];
-                String html=getCapped(url,2_800_000,finalUrl,ua);
+                String html=getCapped(url,1_600_000,finalUrl,ua);
                 if(li.username.isEmpty()&&finalUrl[0]!=null
                         &&!finalUrl[0].equals(url)){
                     LinkInfo resolved=parseLink(finalUrl[0]);
@@ -446,8 +496,11 @@ public class Fetcher {
                 }
                 if(li.imageUrl.isEmpty()){
                     String img=meta.getOrDefault("og:image","");
+                    if(img.isEmpty()) img=meta.getOrDefault("og:image:url","");
                     if(img.isEmpty())
                         img=meta.getOrDefault("twitter:image","");
+                    if(img.isEmpty())
+                        img=meta.getOrDefault("twitter:image:src","");
                     // X twitter:image is the banner; og:image (above)
                     // is the profile picture, so it wins when present.
                     if(img.isEmpty()){
@@ -455,6 +508,12 @@ public class Fetcher {
                             "tgme_page_photo_image\"[^>]*src=\"([^\"]+)\"",
                             Pattern.CASE_INSENSITIVE).matcher(html);
                         if(m.find()) img=htmlUnescape(m.group(1));
+                    }
+                    if(img.startsWith("//")) img="https:"+img;
+                    else if(img.startsWith("/")){
+                        try{ java.net.URI base=new java.net.URI(url);
+                            img=base.getScheme()+"://"+base.getHost()+img;
+                        }catch(Exception ignored){}
                     }
                     if(img.startsWith("http")) li.imageUrl=img;
                 }
@@ -581,24 +640,11 @@ public class Fetcher {
             lastErr="X public API did not answer (retry/manual)";
         }
         for(String ua:uasFor(a.platform)){
+            if(isCancelled()) break;
             try{
-                String html=getCapped(li.url,2_800_000,null,ua);
+                String html=getCapped(li.url,1_600_000,null,ua);
                 Result r=parseCount(a.platform,html,metaMap(html));
-                if(r.ok){
-                    // an approximate count might become exact with
-                    // another visitor type; keep looking briefly
-                    if(!r.approx) return r;
-                    Result approx=r;
-                    for(String ua2:uasFor(a.platform)){
-                        if(ua2.equals(ua)) continue;
-                        try{
-                            String h2=getCapped(li.url,2_800_000,null,ua2);
-                            Result r2=parseCount(a.platform,h2,metaMap(h2));
-                            if(r2.ok&&!r2.approx) return r2;
-                        }catch(Exception ignored){}
-                    }
-                    return approx;
-                }
+                if(r.ok) return r; // approx is honest; no re-fetch hunt
                 lastErr=r.error;
             }catch(Exception e){ lastErr=e.getMessage(); }
         }
@@ -609,7 +655,12 @@ public class Fetcher {
     static Result parsed(String raw,String source){
         Result r=new Result(); r.source=source;
         if(raw==null){ r.error="empty"; return r; }
-        String s=raw.trim().replace(",","");
+        String s=raw.trim().replace(" ","").replace("\u00a0","");
+        if(s.startsWith("-")||s.startsWith("+")) s=s.substring(1);
+        // "12,345" thousands vs "12,3K" decimal comma
+        if(s.matches("\\d{1,3}(,\\d{3})+([KMBkmb])?")) s=s.replace(",","");
+        else if(s.matches("\\d+,\\d+([KMBkmb])?")) s=s.replace(",",".");
+        else s=s.replace(",","");
         try{
             char last=s.isEmpty()?' ':Character.toUpperCase(s.charAt(s.length()-1));
             double mult=1;
@@ -619,6 +670,7 @@ public class Fetcher {
                 r.approx=true;
             }
             double v=Double.parseDouble(s);
+            if(v<0||v>1e12) throw new Exception("range");
             r.count=Math.round(v*mult);
             r.ok=r.count>=0;
             if(!r.ok) r.error="bad count";
@@ -628,8 +680,11 @@ public class Fetcher {
 
     private static String getCapped(String url,int cap,
             String[] finalUrlOut,String ua) throws Exception{
+        if(isCancelled()) throw new Exception("cancelled");
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
-        c.setConnectTimeout(12000); c.setReadTimeout(20000);
+        CancelToken tok=TL.get();
+        if(tok!=null) tok.conns.add(c);
+        c.setConnectTimeout(6000); c.setReadTimeout(8000);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent",ua);
         // NOTE: no Accept header — Telegram serves a bare "Contact"
@@ -649,75 +704,202 @@ public class Fetcher {
                 sb.append(buf,0,n);
                 if(sb.length()>cap) break;
             }
-        }finally{ c.disconnect(); }
+        }finally{ c.disconnect();
+            if(tok!=null) tok.conns.remove(c); }
+        if(isCancelled()) throw new Exception("cancelled");
         if(code<200||code>=400) throw new Exception("HTTP "+code);
         return sb.toString();
     }
 
     /** Apply a successful fetch: upsert today's entry, stamp account.
-     *  Returns delta vs previous latest count, or Long.MIN_VALUE if
-     *  this is the first count / nothing was recorded. An approximate
-     *  fetch never overwrites today's exact manual entry. */
-    public static long apply(android.content.Context ctx,Db.Account a,Result r){
-        if(!r.ok) return Long.MIN_VALUE;
+     *  Returns [delta, prevCount, recorded(1/0)]. A manual entry made
+     *  today is NEVER overwritten by auto-fetch (exact or approx). */
+    public static long[] applyEx(android.content.Context ctx,Db.Account a,Result r){
+        if(!r.ok) return new long[]{Long.MIN_VALUE,-1,0};
         Db db=Db.get(ctx);
         List<Db.Entry> es=db.entries(a.id);
         Db.Entry last=Db.latest(es);
-        long prev=last==null?Long.MIN_VALUE:last.count;
+        long prev=last==null?-1:last.count;
         String today=Db.today();
-        boolean manualToday=last!=null&&today.equals(last.date)
-            &&"manual".equals(last.source);
+        Db.Entry todayE=db.entryOn(a.id,today);
+        boolean manualToday=todayE!=null&&"manual".equals(todayE.source);
         boolean recorded=false;
-        if(!(r.approx&&manualToday)){
+        if(!manualToday){
             db.upsertEntry(a.id,today,r.count,"auto");
             recorded=true;
         }
         a.lastUpdated=System.currentTimeMillis();
-        a.lastSource=r.source+(r.approx?" (approx)":"");
+        a.lastSource=r.source+(r.approx?" (approx)":"")
+            +(manualToday?" • manual kept":"");
         db.updateAccount(a);
-        if(!recorded||prev==Long.MIN_VALUE) return Long.MIN_VALUE;
-        // delta only meaningful if previous entry was before today,
-        // or today's value actually changed from a same-day earlier one
-        return r.count-prev;
+        long delta=(recorded&&prev>=0)?r.count-prev:Long.MIN_VALUE;
+        return new long[]{delta,prev,recorded?1:0};
+    }
+    public static long apply(android.content.Context ctx,Db.Account a,Result r){
+        return applyEx(ctx,a,r)[0];
     }
 
-    /** Fetch every auto-enabled account sequentially (background thread). */
-    public static List<String> refreshAll(android.content.Context ctx,Progress p){
-        List<String> changes=new ArrayList<>();
-        for(Db.Account a:Db.get(ctx).accounts()){
-            if(a.autoFetch==0||!attemptable(a.platform)
-                    ||handle(a.platform,a.username).isEmpty()) continue;
-            // backfill profile picture / repair an auto-guessed
-            // name (e.g. username prettified) from the real page
-            if(a.imageUrl==null||a.imageUrl.isEmpty()
-                    ||a.name.equals(prettyName(handle(a.platform,a.username)))){
-                LinkInfo li=new LinkInfo();
-                li.isLink=true; li.platform=a.platform;
-                li.username=handle(a.platform,a.username);
-                li.url=publicUrl(li);
-                fetchLinkInfo(li);
-                boolean changed=false;
-                if((a.imageUrl==null||a.imageUrl.isEmpty())
-                        &&!li.imageUrl.isEmpty()){
-                    a.imageUrl=li.imageUrl; changed=true;
-                }
-                if(!li.name.isEmpty()
-                        &&a.name.equals(prettyName(li.username))){
-                    a.name=li.name; changed=true;
-                }
-                if(changed) Db.get(ctx).updateAccount(a);
+    public static class RefreshOutcome{
+        public List<String> changes=new ArrayList<>();
+        public List<String> alerts=new ArrayList<>(); // milestone/sudden
+        public int ok=0,failed=0,total=0;
+        public boolean cancelled=false,alreadyRunning=false;
+    }
+
+    /** One account: ONE public-page fetch gives name+picture+count
+     *  together (no duplicate fetch for repair then count). */
+    static Result fetchOne(android.content.Context ctx,Db.Account a){
+        String h=handle(a.platform,a.username);
+        LinkInfo li=new LinkInfo();
+        li.isLink=true; li.platform=a.platform; li.username=h;
+        li.url=publicUrl(li);
+        boolean needMeta=(a.imageUrl==null||a.imageUrl.isEmpty())
+            ||a.name.equals(prettyName(h));
+        if(needMeta||"X".equals(a.platform)){
+            fetchLinkInfo(li);
+            boolean changed=false;
+            if((a.imageUrl==null||a.imageUrl.isEmpty())
+                    &&!li.imageUrl.isEmpty()){
+                a.imageUrl=li.imageUrl; changed=true;
             }
+            if(!li.name.isEmpty()&&a.name.equals(prettyName(h))){
+                a.name=li.name; changed=true;
+            }
+            if(changed) Db.get(ctx).updateAccount(a);
+            if(li.count>=0){
+                Result r=new Result(); r.ok=true; r.count=li.count;
+                r.approx=li.countApprox;
+                r.source=a.platform+" public page";
+                return r;
+            }
+            if(isCancelled()){
+                Result r=new Result(); r.error="cancelled"; return r;
+            }
+            // fall through to plain count fetch only if meta fetch
+            // found nothing (different UA order may still work)
+            if(!needMeta&&!"X".equals(a.platform)) return fetch(a);
             Result r=fetch(a);
-            if(r.ok){
-                long delta=apply(ctx,a,r);
-                if(delta!=Long.MIN_VALUE&&delta!=0)
-                    changes.add(a.name+" ("+a.platform+"): "
-                        +(delta>0?"+"+delta:String.valueOf(delta))
-                        +" → "+r.count);
-            }
-            if(p!=null) p.onOne(a.name,r);
+            return r;
         }
-        return changes;
+        return fetch(a);
+    }
+
+    /** Parallel refresh (max 5 at once), duplicate platform+handle
+     *  fetched once and applied to every copy, cancellable, and
+     *  guarded so manual + background never overlap. */
+    public static RefreshOutcome refreshAccounts(
+            android.content.Context ctx,List<Db.Account> targets,
+            Progress p,CancelToken token){
+        RefreshOutcome out=new RefreshOutcome();
+        List<Db.Account> list=new ArrayList<>();
+        for(Db.Account a:targets)
+            if(a.autoFetch!=0&&attemptable(a.platform)
+                    &&!handle(a.platform,a.username).isEmpty())
+                list.add(a);
+        out.total=list.size();
+        if(list.isEmpty()) return out;
+        if(!REFRESHING.compareAndSet(false,true)){
+            out.alreadyRunning=true; return out;
+        }
+        final CancelToken tok=token!=null?token:new CancelToken();
+        try{
+            // group duplicates: same platform+handle = one fetch
+            java.util.Map<String,List<Db.Account>> groups=
+                new java.util.LinkedHashMap<>();
+            for(Db.Account a:list){
+                String key=a.platform+"|"+handle(a.platform,a.username)
+                    .toLowerCase(Locale.US);
+                List<Db.Account> g=groups.get(key);
+                if(g==null){ g=new ArrayList<>(); groups.put(key,g); }
+                g.add(a);
+            }
+            java.util.concurrent.ExecutorService pool=
+                java.util.concurrent.Executors.newFixedThreadPool(
+                    Math.min(5,groups.size()));
+            java.util.concurrent.atomic.AtomicInteger done=
+                new java.util.concurrent.atomic.AtomicInteger(0);
+            List<java.util.concurrent.Future<?>> futs=new ArrayList<>();
+            for(List<Db.Account> g:groups.values()){
+                futs.add(pool.submit(()->{
+                    setToken(tok);
+                    try{
+                        if(tok.cancelled) return null;
+                        Db.Account first=g.get(0);
+                        Result r=fetchOne(ctx,first);
+                        for(Db.Account a:g){
+                            if(tok.cancelled) break;
+                            // share repaired name/picture with copies
+                            if(a!=first){
+                                if((a.imageUrl==null||a.imageUrl.isEmpty())
+                                        &&first.imageUrl!=null
+                                        &&!first.imageUrl.isEmpty())
+                                    a.imageUrl=first.imageUrl;
+                            }
+                            if(r.ok){
+                                long[] ap=applyEx(ctx,a,r);
+                                synchronized(out){ out.ok++; }
+                                long delta=ap[0],prev=ap[1];
+                                if(delta!=Long.MIN_VALUE&&delta!=0)
+                                    synchronized(out){ out.changes.add(
+                                        a.name+" ("+a.platform+"): "
+                                        +(delta>0?"+"+delta
+                                            :String.valueOf(delta))
+                                        +" → "+r.count); }
+                                if(ap[2]==1&&prev>=0){
+                                    for(long m:Db.crossedMilestones(
+                                            prev,r.count)){
+                                        String key=a.id+":"+m;
+                                        java.util.Set<String> seen=new
+                                            java.util.HashSet<>(Prefs.sp(ctx)
+                                            .getStringSet("milestones_seen",
+                                                java.util.Collections.emptySet()));
+                                        if(seen.add(key)){
+                                            Prefs.sp(ctx).edit()
+                                                .putStringSet(
+                                                    "milestones_seen",seen)
+                                                .apply();
+                                            synchronized(out){ out.alerts.add(
+                                                "🏆 "+a.name+" ("+a.platform
+                                                +") "+m+" milestone! 🎉"); }
+                                        }
+                                    }
+                                    if(prev>0&&Math.abs(delta)>=50
+                                            &&Math.abs(delta)*100>=prev*10)
+                                        synchronized(out){ out.alerts.add(
+                                            (delta>0?"⚡📈 ":"⚡📉 ")+a.name
+                                            +" ("+a.platform+") "
+                                            +(delta>0?"+"+delta
+                                                :String.valueOf(delta))
+                                            +" → "+r.count); }
+                                }
+                            }else synchronized(out){ out.failed++; }
+                            if(p!=null) p.onOne(a.name,r);
+                            int d=done.incrementAndGet();
+                            if(p!=null) p.onProgress(d,out.total,a.name);
+                        }
+                    }catch(Exception e){
+                        synchronized(out){ out.failed+=g.size(); }
+                    }finally{ setToken(null); }
+                    return null;
+                }));
+            }
+            pool.shutdown();
+            for(java.util.concurrent.Future<?> fu:futs){
+                try{ fu.get(); }catch(Exception ignored){}
+            }
+            out.cancelled=tok.cancelled;
+            return out;
+        }finally{
+            REFRESHING.set(false);
+        }
+    }
+
+    /** Background entry point (kept for Receivers). */
+    public static List<String> refreshAll(android.content.Context ctx,Progress p){
+        RefreshOutcome o=refreshAccounts(ctx,Db.get(ctx).accounts(),p,null);
+        List<String> all=new ArrayList<>(o.alerts);
+        all.addAll(o.changes);
+        return all;
     }
 
     /** Download a profile picture (capped, any visitor type that
@@ -728,7 +910,7 @@ public class Fetcher {
             try{
                 HttpURLConnection c=(HttpURLConnection)
                     new URL(url).openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(15000);
+                c.setConnectTimeout(6000); c.setReadTimeout(8000);
                 c.setInstanceFollowRedirects(true);
                 c.setRequestProperty("User-Agent",ua);
                 if(c.getResponseCode()<200||c.getResponseCode()>=400)
@@ -741,9 +923,19 @@ public class Fetcher {
                         bos.write(buf,0,n);
                         if(bos.size()>3_000_000) break;
                     }
+                    byte[] raw=bos.toByteArray();
+                    android.graphics.BitmapFactory.Options o=
+                        new android.graphics.BitmapFactory.Options();
+                    o.inJustDecodeBounds=true;
+                    android.graphics.BitmapFactory.decodeByteArray(
+                        raw,0,raw.length,o);
+                    int sample=1;
+                    while(Math.max(o.outWidth,o.outHeight)/sample>256)
+                        sample*=2;
+                    o.inJustDecodeBounds=false; o.inSampleSize=sample;
                     android.graphics.Bitmap bm=android.graphics
                         .BitmapFactory.decodeByteArray(
-                            bos.toByteArray(),0,bos.size());
+                            raw,0,raw.length,o);
                     if(bm!=null) return bm;
                 }finally{ c.disconnect(); }
             }catch(Exception ignored){}
