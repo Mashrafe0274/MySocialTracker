@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+<style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+<item name="android:windowBackground">#02140C</item>
+<item name="android:statusBarColor">#02140C</item>
+<item name="android:navigationBarColor">#02140C</item>
+<item name="android:colorAccent">#D4AF37</item>
+</style>
+<style name="DialogPro" parent="android:Theme.Material.Dialog.Alert">
+<item name="android:windowBackground">#07301E</item>
+<item name="android:textColorPrimary">#FFF8E7</item>
+<item name="android:textColorSecondary">#C9BFA3</item>
+<item name="android:colorAccent">#E8C766</item>
+<item name="android:windowEnterAnimation">@anim/dialog_enter</item>
+<item name="android:windowExitAnimation">@anim/dialog_exit</item>
+</style>
+<style name="DialogProLight" parent="android:Theme.Material.Light.Dialog.Alert">
+<item name="android:windowBackground">#FFFFFF</item>
+<item name="android:textColorPrimary">#123524</item>
+<item name="android:textColorSecondary">#5C5A3A</item>
+<item name="android:colorAccent">#9A7B12</item>
+<item name="android:windowEnterAnimation">@anim/dialog_enter</item>
+<item name="android:windowExitAnimation">@anim/dialog_exit</item>
+</style>
+</resources>

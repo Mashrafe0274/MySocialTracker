@@ -1,0 +1,12 @@
+build/
+*.apk
+*.aab
+*.idsig
+tools
+.idea/
+*.iml
+.DS_Store
+local.properties
+# Signing key: LOCAL ONLY, never committed. Keep safely; updates need same key.
+*.keystore
+*.jks

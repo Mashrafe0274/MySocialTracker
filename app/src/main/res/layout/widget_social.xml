@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+ android:id="@+id/widget_root" android:layout_width="match_parent"
+ android:layout_height="match_parent" android:orientation="vertical"
+ android:padding="14dp" android:background="@drawable/widget_bg">
+<TextView android:id="@+id/widget_title" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="My Social Tracker" android:textColor="#E8C766" android:textSize="12sp" android:textStyle="bold"/>
+<TextView android:id="@+id/widget_total" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold"/>
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+<TextView android:id="@+id/widget_change" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="আজ 0" android:textColor="#C9BFA3" android:textSize="12sp"/>
+<TextView android:id="@+id/widget_add" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="+ Count" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" android:paddingLeft="14dp" android:paddingRight="14dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:background="@drawable/widget_btn_bg"/>
+</LinearLayout>
+</LinearLayout>
