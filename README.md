@@ -4,13 +4,20 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 1.8 (versionCode 9)
+- **Version:** 1.9 (versionCode 10)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
 
+- **v1.9 আমার অন্য App:** Developer Info পেজে নিজের App বাদে
+  Developer-এর বাকি ৫টি App Serial অনুযায়ী Screenshot-এর মতো
+  Dark-Green Card-এ — Rounded Logo, নাম, ছোট English পরিচিতি ও
+  **Open Now** / Gaming App-এর জন্য **Play Now** Button। Button বা
+  Card-এ চাপলেই GitHub-এর `releases/latest/download` Link খুলবে,
+  তাই সবসময় Latest Version Download হবে; Link খুলতে না পারলে
+  Toast-এ জানানো হবে। সব Theme-এ Card-এর লেখা পড়া যায়
 - **v1.8 Welcome Splash:** প্রতিবার App খুললেই Logo, App-এর নাম
   (My Social Tracker) ও Welcome লেখাসহ Splash Screen — Progress Line
   ৪.৫ সেকেন্ডে ভরে, তারপর সুন্দর Transition-এ App-এ ঢোকে; Screen-এ
@@ -78,12 +85,14 @@ Track করার Android App।
 - উপরের Bar-এ Profile Icon (চাপলেই Profile); Profile-এ ছোট Edit অপশন —
   এক পেজে নাম/Bio/Gallery থেকে ছবি (Photo Picker, File Manager নয়),
   সব এক Save-এ; শুরুতে সব ফাঁকা, কোনো Personal Example নেই
-- Developer Info (Version ও Developer Build লাইনসহ), Privacy Policy,
+- Developer Info (Version, Developer Build ও বাকি ৫টি App-এর
+  Logo/নাম/Open Now–Play Now Promotionসহ), Privacy Policy,
   Bug Report (whyitworks.science@gmail.com), সব Feature পেজ
   (Normal বনাম Advanced দুই কলামে; কোনো Premium/Paid Feature নেই,
   সবই Free)
 - Home Widget: মোট Followers + আজকের পরিবর্তন, এক চাপে Count যোগ
-- সব Data ফোনেই (Offline); Internet শুধু Public Count ও Update-এর জন্য
+- সব Data ফোনেই (Offline); Internet শুধু Public Count, Update ও
+  Developer Info-র অন্য App Download Link-এর জন্য
 
 ## Build
 

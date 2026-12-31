@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.8 — manual + public auto-fetch follower tracking
+ * My Social Tracker v1.9 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -3421,7 +3421,9 @@ public class MainActivity extends Activity {
             t("✓ Manual Count ও History","✓ Manual counts & history"),
             t("✓ Graph, Goal ও Ranking","✓ Graphs, goals & ranking"),
             t("✓ Search, Filter, Sort","✓ Search, filter, sort"),
-            t("✓ বাংলা/English, Theme","✓ Bangla/English, themes")};
+            t("✓ বাংলা/English, Theme","✓ Bangla/English, themes"),
+            t("✓ Developer Info-তে আমার অন্য App",
+              "✓ My other apps in Developer Info")};
         String[] advanced={
             t("✓ Auto Fetch ও Refresh","✓ Auto fetch & refresh"),
             t("✓ Dashboard ও Compare","✓ Dashboard & compare"),
@@ -3520,15 +3522,18 @@ public class MainActivity extends Activity {
              t("1K/10K-সহ Milestone পূর্ণ হলে ও হঠাৎ বড় বাড়া/কমা হলে Notification।",
                "Notification when a milestone (1K/10K…) is reached or counts suddenly jump/drop.")},
             {"🔒",t("Offline ও Private","Offline & Private"),
-             t("সব Data ফোনেই থাকে। Internet শুধু Public Count ও Update Check-এর জন্য।",
-               "All data stays on your phone. Internet only for public counts and update checks.")},
+             t("সব Data ফোনেই থাকে। Internet শুধু Public Count, Update Check ও Developer Info-র অন্য App Download Link-এর জন্য।",
+               "All data stays on your phone. Internet only for public counts, update checks and other-app download links in Developer Info.")},
+            {"📱",t("আমার অন্য App","My Other Apps"),
+             t("Developer Info পেজে Developer-এর বাকি ৫টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
+               "Developer Info lists the developer's other five apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
         };
         // Tier per feature above (same order): true = Advanced column,
         // false = Normal column. Nothing is removed or locked — both
         // columns are free for everyone (no Premium/paid system).
         boolean[] advanced={false,false,true,false,true,true,false,false,
             false,false,true,false,true,false,false,false,false,true,true,
-            true,true,true,true,true,false};
+            true,true,true,true,true,false,false};
         int normalCount=0,advancedCount=0;
         for(int i=0;i<feats.length;i++){
             if(i<advanced.length&&advanced[i]) advancedCount++;
@@ -3579,7 +3584,9 @@ public class MainActivity extends Activity {
             +"এতে শুধু ওই Channel-এর Username/Link ওই Platform-এর কাছে যায়; "
             +"X-এর জন্য তৃতীয় পক্ষের Public API (FxEmbed) ব্যবহার হতে পারে "
             +"(Settings থেকে বন্ধ করা যায়), "
-            +"(২) GitHub থেকে App Update দেখা ও Download করা।\n"
+            +"(২) GitHub থেকে App Update দেখা ও Download করা, "
+            +"(৩) Developer Info-তে Open Now/Play Now চাপলে Developer-এর "
+            +"অন্য App-এর GitHub Latest Download Link খোলা।\n"
             +"• Backup শুধু আপনার বাছাই করা Folder-এ যাবে।\n"
             +"• Password Lock বসালে Password শুধু Hash হিসেবে ফোনে থাকে, Backup-এ যায় না।\n"
             +"• App মুছে ফেললে Data-ও মুছে যাবে — তাই মাঝে মাঝে Backup নিন।\n"
@@ -3592,13 +3599,135 @@ public class MainActivity extends Activity {
             +"password) — only that channel's username/link goes to "
             +"that platform; for X a third-party public API (FxEmbed) "
             +"may be used (can be turned off in Settings), "
-            +"(2) checking GitHub for app updates and downloading them.\n"
+            +"(2) checking GitHub for app updates and downloading them, and "
+            +"(3) opening the GitHub latest-download link for the "
+            +"developer's other apps when you tap Open Now/Play Now in "
+            +"Developer Info.\n"
             +"• Backups go only to the folder you choose.\n"
             +"• If you set a password lock, only its hash stays on the phone; it is never in backups.\n"
             +"• Uninstalling deletes the data — take backups sometimes.\n"
             +"• No ads, no tracking.");
         c.addView(tv(txt,14,pal.text,false));
         content.addView(c);
+    }
+    void openPromoDownload(String appName,String url){
+        try{
+            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));
+        }catch(Exception e){
+            toast(t(appName+" Download Link খোলা যায়নি। Browser আছে কিনা দেখে আবার চেষ্টা করুন।",
+                    "Could not open the "+appName+" download link. Check your browser and try again."));
+        }
+    }
+    LinearLayout promoAppCard(int serial,int logoRes,String name,String line,
+                              String buttonText,String url,boolean play){
+        LinearLayout c=col();
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable bg=new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0xFF06351F,0xFF02140C});
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(dp(1),play?0xFFD4AF37:0xFF1E7A4A);
+        c.setBackground(bg);
+        c.setPadding(dp(12),dp(12),dp(12),dp(16));
+        LinearLayout.LayoutParams cp=lpW(1f);
+        cp.setMargins(dp(5),dp(5),dp(5),dp(5));
+        c.setLayoutParams(cp);
+        c.setClickable(true);
+        c.setContentDescription(name+" — "+buttonText);
+        c.setOnClickListener(v->openPromoDownload(name,url));
+
+        TextView serialView=tv(String.format(Locale.US,"%02d",serial),
+            12,0xFFE8C766,true);
+        LinearLayout.LayoutParams sp=lp(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.gravity=Gravity.START;
+        serialView.setLayoutParams(sp);
+        c.addView(serialView);
+
+        ImageView logo=new ImageView(this);
+        logo.setLayoutParams(lp(dp(76),dp(76)));
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setImageResource(logoRes);
+        logo.setContentDescription(name+" logo");
+        logo.setClipToOutline(true);
+        logo.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View view,Outline outline){
+                outline.setRoundRect(0,0,view.getWidth(),view.getHeight(),dp(18));
+            }
+        });
+        c.addView(logo);
+
+        TextView appName=tv(name,15,Color.WHITE,true);
+        appName.setGravity(Gravity.CENTER);
+        appName.setPadding(0,dp(11),0,dp(3));
+        c.addView(appName);
+
+        TextView tagline=tv(line,11.5f,0xFF5ED6B2,false);
+        tagline.setGravity(Gravity.CENTER);
+        c.addView(tagline);
+
+        Button button=btn(buttonText,
+            play?0xFFD4AF37:0xFF16A34A,
+            play?0xFF032316:Color.WHITE);
+        button.setTextSize(13);
+        button.setMinHeight(dp(42));
+        button.setPadding(dp(18),dp(8),dp(18),dp(8));
+        LinearLayout.LayoutParams bp=lp(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(0,dp(13),0,0);
+        button.setLayoutParams(bp);
+        button.setContentDescription(buttonText+" — "+name);
+        button.setOnClickListener(v->openPromoDownload(name,url));
+        c.addView(button);
+        return c;
+    }
+    void addOtherAppsPromotion(LinearLayout content){
+        content.addView(section(t("📱 আমার অন্য App","📱 My Other Apps")));
+        Object[][] apps={
+            {R.drawable.promo_strength_builder,"My Strength Builder",
+             "You are stronger than the urge.","Open Now",
+             "https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk",
+             Boolean.FALSE},
+            {R.drawable.promo_step_counter,"My Step Counter",
+             "Walk daily, stay healthy.","Open Now",
+             "https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk",
+             Boolean.FALSE},
+            {R.drawable.promo_expense,"My Expense",
+             "Track easily, spend wisely.","Open Now",
+             "https://github.com/Mashrafe0274/MyExpense/releases/latest/download/MyExpense.apk",
+             Boolean.FALSE},
+            {R.drawable.promo_gaming_app,"My Gaming App",
+             "Play, win, level up.","Play Now",
+             "https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk",
+             Boolean.TRUE},
+            {R.drawable.promo_gk_master,"My GK Master",
+             "Grow knowledge, be a Master.","Open Now",
+             "https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk",
+             Boolean.FALSE},
+        };
+        for(int i=0;i<apps.length;i+=2){
+            LinearLayout r=row();
+            r.setGravity(Gravity.TOP);
+            r.setPadding(dp(9),0,dp(9),0);
+            for(int j=0;j<2;j++){
+                int index=i+j;
+                if(index<apps.length){
+                    Object[] app=apps[index];
+                    r.addView(promoAppCard(index+1,(Integer)app[0],
+                        (String)app[1],(String)app[2],(String)app[3],
+                        (String)app[4],(Boolean)app[5]));
+                }else{
+                    View empty=new View(this);
+                    LinearLayout.LayoutParams ep=lpW(1f);
+                    ep.setMargins(dp(5),dp(5),dp(5),dp(5));
+                    empty.setLayoutParams(ep);
+                    r.addView(empty);
+                }
+            }
+            content.addView(r);
+        }
     }
     void buildDev(LinearLayout content){
         LinearLayout c=card(); c.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -3639,7 +3768,8 @@ public class MainActivity extends Activity {
         info.addView(settingRow("🔨","Developer Build",
             "v"+UpdateChecker.currentVersion(this)
             +" (versionCode "+buildNo+") • "
-            +t("Welcome Splashসহ","with Welcome Splash"),()->
+            +t("Welcome Splash ও অন্য App Promotionসহ",
+               "with Welcome Splash & other-app promotion"),()->
                 toast("Developer Build v"
                     +UpdateChecker.currentVersion(this)
                     +" ("+buildNo+")")));
@@ -3652,6 +3782,7 @@ public class MainActivity extends Activity {
         info.addView(settingRow("🔒","Privacy Policy","",
             ()->{ screen=SCR_PRIVACY; rebuild(); }));
         content.addView(info);
+        addOtherAppsPromotion(content);
         TextView copy=tv("© 2026 Md. Mashrafe Fardoush",12,pal.muted,false);
         copy.setGravity(Gravity.CENTER); copy.setPadding(0,dp(8),0,0);
         content.addView(copy);
