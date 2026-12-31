@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v1.9 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.0 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -117,6 +117,76 @@ public class MainActivity extends Activity {
     static final int SCR_MAIN=0,SCR_DETAIL=1,SCR_FORM=2,SCR_FEATURES=3,
         SCR_PRIVACY=4,SCR_DEV=5,SCR_PROFILE_EDIT=7;
     int tab=TAB_HOME, screen=SCR_MAIN;
+    // Back navigation (v2.0): every page change is remembered, so
+    // Back (system button/gesture and the header arrow) returns to
+    // the PREVIOUS page — previous tab, previous sub-screen,
+    // Detail before Edit, Developer Info before Features, and so
+    // on. The app exits only from Home (All platform tab); the
+    // only other exits are the locked screen and the first-install
+    // welcome's first page, which must never fall through into
+    // the app. Save/Delete/Restore/Lock transitions replace the
+    // current page instead of stacking it, so Back never returns
+    // to a finished form, a deleted account or the lock screen.
+    static class Nav{
+        int tab,screen,welcomePage,lockMode;
+        long detailId,editingId;
+        String platformTab;
+        boolean same(Nav o){
+            return o!=null&&tab==o.tab&&screen==o.screen
+                &&welcomePage==o.welcomePage&&lockMode==o.lockMode
+                &&detailId==o.detailId&&editingId==o.editingId
+                &&platformTab.equals(o.platformTab);
+        }
+    }
+    final List<Nav> navStack=new ArrayList<>();
+    Nav navShown=null;
+    boolean navBackOnce=false,navReplaceOnce=false;
+    Nav navNow(){
+        Nav n=new Nav();
+        n.tab=tab; n.screen=screen;
+        // Only fields that identify the visible page count, so a
+        // stale detail/editing id never makes the same page look
+        // like a different one (which would waste a Back press).
+        n.platformTab=(screen==SCR_MAIN&&tab==TAB_HOME)
+            ?platformTab:"All";
+        n.detailId=screen==SCR_DETAIL?detailId:-1;
+        n.editingId=screen==SCR_FORM?editingId:-1;
+        n.welcomePage=screen==SCR_WELCOME?welcomePage:0;
+        n.lockMode=screen==SCR_LOCK_SETUP?lockSetupMode:0;
+        return n;
+    }
+    void navApply(Nav n){
+        tab=n.tab; screen=n.screen;
+        if(screen==SCR_MAIN&&tab==TAB_HOME) platformTab=n.platformTab;
+        if(screen==SCR_DETAIL) detailId=n.detailId;
+        if(screen==SCR_FORM) editingId=n.editingId;
+        if(screen==SCR_WELCOME) welcomePage=n.welcomePage;
+        if(screen==SCR_LOCK_SETUP) lockSetupMode=n.lockMode;
+    }
+    /** Called at the end of rebuild(): if the visible page changed,
+     *  remember the page we came from (unless this move WAS Back,
+     *  or a replace-style transition like Save/Delete/Unlock). */
+    void navTrack(){
+        Nav now=navNow();
+        boolean back=navBackOnce,replace=navReplaceOnce;
+        navBackOnce=false; navReplaceOnce=false;
+        if(navShown==null||now.same(navShown)){ navShown=now; return; }
+        if(now.screen==SCR_LOCK){
+            navStack.clear(); // locked: no way back into the app
+        }else if(back){
+            // e.g. welcome swipe/dot to an earlier page: drop the
+            // stacked copy of the page we just returned to
+            while(!navStack.isEmpty()
+                    &&navStack.get(navStack.size()-1).same(now))
+                navStack.remove(navStack.size()-1);
+        }else if(!replace){
+            if(navStack.isEmpty()
+                    ||!navStack.get(navStack.size()-1).same(navShown))
+                navStack.add(navShown);
+            if(navStack.size()>60) navStack.remove(0);
+        }
+        navShown=now;
+    }
     String platformTab="All", catFilter="All", searchQuery="";
     int sortMode=0; // 0 followers,1 name,2 today change
     long detailId=-1, editingId=-1;
@@ -250,8 +320,9 @@ public class MainActivity extends Activity {
         else if(lockIsSet()&&screen!=SCR_LOCK&&screen!=SCR_WELCOME
                 &&lockTimeoutMinutes()>0&&pausedAt>0
                 &&System.currentTimeMillis()-pausedAt
-                    >lockTimeoutMinutes()*60000L)
-            screen=SCR_LOCK;
+                    >lockTimeoutMinutes()*60000L){
+            screen=SCR_LOCK; navStack.clear();
+        }
         if(root!=null) rebuild();
     }
     static boolean repairDone=false;
@@ -299,16 +370,36 @@ public class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed(){
-        if(splashShowing) finishSplash(); // skip into lock/welcome/app
-        else if(screen==SCR_LOCK) super.onBackPressed(); // exit, stay locked
-        else if(screen==SCR_LOCK_SETUP&&lockSetupMode==0)
-            afterLockSetupDone(); // back = No lock
-        else if(screen==SCR_LOCK_SETUP||screen==SCR_PROFILE_EDIT){
-            tab=TAB_PROFILE; screen=SCR_MAIN; rebuild();
+        if(splashShowing){ finishSplash(); return; } // skip splash
+        if(screen==SCR_LOCK){ super.onBackPressed(); return; }
+        if(screen==SCR_LOCK_SETUP&&lockSetupMode==0){
+            afterLockSetupDone(); return; // back = No lock
         }
-        else if(screen!=SCR_MAIN){ screen=SCR_MAIN; rebuild(); }
+        if(screen==SCR_WELCOME&&welcomeFirstInstall
+                &&welcomePage==0){
+            super.onBackPressed(); return; // root: never skip intro
+        }
+        // Previous page first, however deep the visit went.
+        Nav cur=navNow();
+        while(!navStack.isEmpty()){
+            Nav prev=navStack.remove(navStack.size()-1);
+            if(prev.same(cur)||prev.screen==SCR_LOCK) continue;
+            if(prev.screen==SCR_DETAIL){
+                boolean exists=false;
+                for(Db.Account a:accounts)
+                    if(a.id==prev.detailId){ exists=true; break; }
+                if(!exists) continue; // deleted since: skip it
+            }
+            navBackOnce=true; navApply(prev); rebuild(); return;
+        }
+        // No history (fresh start / restored state): step toward
+        // Home, and exit only once Home itself is showing.
+        navBackOnce=true;
+        if(screen!=SCR_MAIN){ screen=SCR_MAIN; rebuild(); }
         else if(tab!=TAB_HOME){ tab=TAB_HOME; rebuild(); }
-        else super.onBackPressed();
+        else if(!"All".equals(platformTab)){
+            platformTab="All"; rebuild();
+        }else super.onBackPressed();
     }
 
     void loadData(){
@@ -565,6 +656,7 @@ public class MainActivity extends Activity {
             getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         else getWindow().getDecorView().setSystemUiVisibility(0);
+        navTrack();
     }
 
     View header(){
@@ -1769,7 +1861,8 @@ public class MainActivity extends Activity {
                 Db.Account snap=a;
                 List<Db.Entry> snapEntries=new ArrayList<>(es(a));
                 Db.get(this).deleteAccount(a.id);
-                dataChanged(); screen=SCR_MAIN; rebuild();
+                dataChanged(); navReplaceOnce=true;
+                screen=SCR_MAIN; rebuild();
                 showUndo(t("Account মুছে ফেলা হয়েছে","Account deleted"),()->{
                     Db.get(this).restoreAccount(snap,snapEntries);
                     dataChanged(); rebuild();
@@ -2353,7 +2446,8 @@ public class MainActivity extends Activity {
                     Db.get(this).updateAccount(a);
                 }
                 dataChanged();
-                detailId=a.id; screen=SCR_DETAIL; rebuild();
+                detailId=a.id; navReplaceOnce=true;
+                screen=SCR_DETAIL; rebuild();
                 toast(t("Account যোগ হয়েছে ✅","Account added ✅"));
                 if(a.autoFetch!=0&&Fetcher.attemptable(a.platform)
                         &&!Fetcher.handle(a.platform,a.username).isEmpty())
@@ -2361,7 +2455,8 @@ public class MainActivity extends Activity {
             }else{
                 Db.get(this).updateAccount(a);
                 dataChanged();
-                detailId=a.id; screen=SCR_DETAIL; rebuild();
+                detailId=a.id; navReplaceOnce=true;
+                screen=SCR_DETAIL; rebuild();
                 toast(t("Save হয়েছে ✅","Saved ✅"));
             }
         });
@@ -2990,6 +3085,7 @@ public class MainActivity extends Activity {
             profileDraftName=null; profileDraftBio=null;
             profileDraftPhoto=null; profileDraftRemovePhoto=false;
             dataChanged();
+            navReplaceOnce=true;
             tab=TAB_PROFILE; screen=SCR_MAIN; rebuild();
             toast(t("Profile Save হয়েছে ✅","Profile saved ✅"));
         });
@@ -3169,6 +3265,7 @@ public class MainActivity extends Activity {
         return e;
     }
     void afterLockSetupDone(){
+        navReplaceOnce=true; // Back never returns to lock setup
         if(lockSetupMode==0){ // first install -> welcome destination
             if(pendingWelcomeAdd){
                 editingId=-1; formPlatform="Telegram";
@@ -3321,6 +3418,7 @@ public class MainActivity extends Activity {
             }
             if(checkLockPassword(passIn.getText().toString())){
                 recordLockSuccess();
+                navStack.clear(); navReplaceOnce=true;
                 screen=SCR_MAIN; rebuild();
                 // pending update popup may show now
                 String pending=UpdateChecker.pendingVersion(this);
@@ -3416,6 +3514,8 @@ public class MainActivity extends Activity {
     LinearLayout featureCompareSummary(){
         String[] normal={
             t("✓ Welcome Splash (Tap-এ Skip)","✓ Welcome splash (tap to skip)"),
+            t("✓ Back-এ আগের পেজ, বন্ধ শুধু Home থেকে",
+              "✓ Back = previous page, exit only from Home"),
             t("✓ Platform Tab ও মোট হিসাব","✓ Platform tabs & totals"),
             t("✓ Personal ও Business","✓ Personal & Business"),
             t("✓ Manual Count ও History","✓ Manual counts & history"),
@@ -3452,6 +3552,9 @@ public class MainActivity extends Activity {
             {"👋",t("Welcome Splash","Welcome Splash"),
              t("প্রতিবার App খুললেই Logo, App-এর নাম ও Welcome লেখাসহ সুন্দর Splash Screen আসে — নিচের Progress Line ৪.৫ সেকেন্ডে ভরে, তারপর সুন্দর Transition-এ App-এ ঢোকে। অপেক্ষা করতে না চাইলে Screen-এ Tap করলেই Skip হয়ে যাবে। Password Lock বসানো থাকলে Splash-এর পরেই Lock আসবে।",
                "Every time the app opens, a beautiful splash shows the logo, app name and Welcome text — the progress line fills in 4.5 seconds, then transitions into the app. Tap anywhere to skip. If a password lock is set, it appears right after the splash.")},
+            {"⬅️",t("Back বোতামে আগের পেজ","Back Goes to the Previous Page"),
+             t("যেকোনো পেজ থেকে Back চাপলে ঠিক আগের পেজেই ফিরে যাবেন — আগের Tab, Account-এর বিবরণ, Developer Info, যেখান থেকে এসেছেন সেখানেই। শুধু Home পেজে থাকলেই Back চাপলে App বন্ধ হবে, অন্য কোথাও নয়।",
+               "Back from any page returns to the exact previous page — the previous tab, account details, Developer Info, wherever you came from. The app closes on Back only from Home, nowhere else.")},
             {"🏠",t("Platform Tab","Platform Tabs"),
              t("Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — প্রতিটি Platform-এর মোট ও আজ/৭ দিন/৩০ দিনের পরিবর্তন।",
                "Home, Telegram, X, YouTube, Facebook, Instagram, TikTok, Other — totals and today/7-day/30-day change per platform.")},
@@ -3531,9 +3634,9 @@ public class MainActivity extends Activity {
         // Tier per feature above (same order): true = Advanced column,
         // false = Normal column. Nothing is removed or locked — both
         // columns are free for everyone (no Premium/paid system).
-        boolean[] advanced={false,false,true,false,true,true,false,false,
-            false,false,true,false,true,false,false,false,false,true,true,
-            true,true,true,true,true,false,false};
+        boolean[] advanced={false,false,false,true,false,true,true,
+            false,false,false,false,true,false,true,false,false,false,
+            false,true,true,true,true,true,true,true,false,false};
         int normalCount=0,advancedCount=0;
         for(int i=0;i<feats.length;i++){
             if(i<advanced.length&&advanced[i]) advancedCount++;
@@ -3768,8 +3871,8 @@ public class MainActivity extends Activity {
         info.addView(settingRow("🔨","Developer Build",
             "v"+UpdateChecker.currentVersion(this)
             +" (versionCode "+buildNo+") • "
-            +t("Welcome Splash ও অন্য App Promotionসহ",
-               "with Welcome Splash & other-app promotion"),()->
+            +t("Back Navigation ঠিকসহ",
+               "with fixed Back navigation"),()->
                 toast("Developer Build v"
                     +UpdateChecker.currentVersion(this)
                     +" ("+buildNo+")")));
@@ -4165,7 +4268,8 @@ public class MainActivity extends Activity {
                     // do NOT auto-backup over the folder copy right
                     // after restore (it would destroy the newer backup)
                     suppressAutoBackupOnce=true;
-                    dataChanged(); screen=SCR_MAIN; tab=TAB_HOME; rebuild();
+                    dataChanged(); navReplaceOnce=true;
+                    screen=SCR_MAIN; tab=TAB_HOME; rebuild();
                     toast(t("Backup Restore হয়েছে ✅",
                         "Backup restored ✅"));
                 }catch(Exception e){
@@ -4651,7 +4755,8 @@ public class MainActivity extends Activity {
             dot.setPadding(dp(4),0,dp(4),0);
             final int idx=i;
             dot.setClickable(true);
-            dot.setOnClickListener(v->{ welcomePage=idx; rebuild(); });
+            dot.setOnClickListener(v->{ if(idx<welcomePage)
+                    navBackOnce=true; welcomePage=idx; rebuild(); });
             dots.addView(dot);
         }
         content.addView(dots);
@@ -4692,6 +4797,7 @@ public class MainActivity extends Activity {
                         welcomePage++; rebuild(); return true;
                     }
                     if(dx>dp(60)&&welcomePage>0){
+                        navBackOnce=true;
                         welcomePage--; rebuild(); return true;
                     }
                 }
@@ -4702,6 +4808,11 @@ public class MainActivity extends Activity {
     void finishWelcome(boolean addAccount){
         Prefs.sp(this).edit().putBoolean("welcome_seen",true).apply();
         welcomePage=0;
+        // Intro finished: Back must not walk back through it.
+        for(int i=navStack.size()-1;i>=0;i--)
+            if(navStack.get(i).screen==SCR_WELCOME)
+                navStack.remove(i);
+        navReplaceOnce=true;
         if(welcomeFirstInstall&&!lockIsSet()){
             // first install: offer password lock or "No lock"
             welcomeFirstInstall=false;

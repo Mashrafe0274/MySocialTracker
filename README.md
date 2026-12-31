@@ -4,12 +4,23 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 1.9 (versionCode 10)
+- **Version:** 2.0 (versionCode 11)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v2.0 Back Navigation ঠিক:** যেকোনো পেজ থেকে Back (ফোনের Back
+  বোতাম/জেসচার ও উপরের ← তীর) চাপলে ঠিক আগের পেজেই ফেরা যায় —
+  আগের Tab (Home/Accounts/Stats/Profile), Platform Tab, Account
+  বিবরণ থেকে Edit-এ গেলে আবার বিবরণে, Developer Info থেকে সব
+  Feature/Privacy-তে গেলে আবার Developer Info-তে, Welcome Intro-র
+  আগের পেজে। শুধু Home (All) পেজে Back চাপলেই App বন্ধ হয়, অন্য
+  কোনো পেজ থেকে নয়। Save/Delete/Restore-এর পর Back চাপলে শেষ করা
+  Form বা মুছে ফেলা Account-এ ফেরে না; Password Lock থেকে Back-এ
+  App-এর ভেতরে ঢোকা যায় না (আগের মতোই বন্ধ হয়), প্রথমবারের
+  Welcome-এর প্রথম পেজ থেকে Back-এ Intro এড়িয়ে ভেতরে যাওয়া যায় না
 
 - **v1.9 আমার অন্য App:** Developer Info পেজে নিজের App বাদে
   Developer-এর বাকি ৫টি App Serial অনুযায়ী Screenshot-এর মতো
