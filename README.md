@@ -4,13 +4,21 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 2.0 (versionCode 11)
+- **Version:** 2.1 (versionCode 12)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
 
+- **v2.1 Predictive Back ঠিক:** Android 13+ ফোনে Back Gesture/বোতামে
+  App বন্ধ হয়ে যাওয়ার সমস্যা ঠিক — এখন Predictive Back Callback
+  (Manifest-এ `enableOnBackInvokedCallback`) দিয়ে System Back-ও একই
+  নিয়মে চলে: যেকোনো Tab/Platform Tab/Account বিবরণ/Form/Profile/
+  Settings/Developer Info/সব Feature পেজ থেকে Back চাপলে ঠিক আগের
+  পেজেই ফেরা যায়, শুধু Home (All) পেজে History খালি থাকলেই App
+  বন্ধ হয়। Splash-এ Back চাপলে Splash Skip হয়, বন্ধ হয় না;
+  Password Lock ও প্রথমবারের Welcome-এর নিয়ম আগের মতোই
 - **v2.0 Back Navigation ঠিক:** যেকোনো পেজ থেকে Back (ফোনের Back
   বোতাম/জেসচার ও উপরের ← তীর) চাপলে ঠিক আগের পেজেই ফেরা যায় —
   আগের Tab (Home/Accounts/Stats/Profile), Platform Tab, Account

@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v2.0 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.1 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -117,16 +117,36 @@ public class MainActivity extends Activity {
     static final int SCR_MAIN=0,SCR_DETAIL=1,SCR_FORM=2,SCR_FEATURES=3,
         SCR_PRIVACY=4,SCR_DEV=5,SCR_PROFILE_EDIT=7;
     int tab=TAB_HOME, screen=SCR_MAIN;
-    // Back navigation (v2.0): every page change is remembered, so
-    // Back (system button/gesture and the header arrow) returns to
-    // the PREVIOUS page — previous tab, previous sub-screen,
-    // Detail before Edit, Developer Info before Features, and so
-    // on. The app exits only from Home (All platform tab); the
-    // only other exits are the locked screen and the first-install
+    // Back navigation (v2.0, predictive-back fix v2.1): every
+    // visible page change is remembered in navTrack() at the end
+    // of rebuild() — bottom tab, Home platform tab, Detail, Form,
+    // Profile/Settings (Profile tab), Profile Edit, Developer
+    // Info, Features, Privacy, Welcome pages and Lock Setup all
+    // push the page they came from — so Back (system button/
+    // gesture and the header arrow) returns to the exact
+    // PREVIOUS page. In-page changes (form platform/category,
+    // account filter/sort, graph range, compare pick) keep the
+    // same Nav identity and correctly push nothing.
+    // The app exits only with an empty history at the true Home
+    // root (SCR_MAIN + TAB_HOME + platform "All"); with no
+    // history elsewhere Back steps toward Home (sub-screen ->
+    // its tab -> Home -> All) without pushing. The only other
+    // exits are the locked screen and the first-install
     // welcome's first page, which must never fall through into
-    // the app. Save/Delete/Restore/Lock transitions replace the
-    // current page instead of stacking it, so Back never returns
-    // to a finished form, a deleted account or the lock screen.
+    // the app; Back on the splash only skips the splash.
+    // REPLACE transitions (navReplaceOnce, documented — returning
+    // would be wrong): account Form Save -> Detail, Profile Edit
+    // Save -> Profile, account Delete -> tab list, Backup
+    // Restore -> Home, Unlock (stack also cleared), Lock Setup
+    // done/cancel/No-lock, Welcome Intro finish (intro entries
+    // also purged), and a Detail whose account no longer exists
+    // -> its tab list. Every other transition pushes.
+    // Predictive back (Android 13+): the manifest sets
+    // enableOnBackInvokedCallback=true, so the system no longer
+    // calls onBackPressed() for the gesture/button — without a
+    // registered OnBackInvokedCallback the system just exits
+    // (the v2.0 bug). registerPredictiveBack() below routes it
+    // into the same onBackPressed() logic.
     static class Nav{
         int tab,screen,welcomePage,lockMode;
         long detailId,editingId;
@@ -174,11 +194,18 @@ public class MainActivity extends Activity {
         if(now.screen==SCR_LOCK){
             navStack.clear(); // locked: no way back into the app
         }else if(back){
-            // e.g. welcome swipe/dot to an earlier page: drop the
-            // stacked copy of the page we just returned to
-            while(!navStack.isEmpty()
-                    &&navStack.get(navStack.size()-1).same(now))
-                navStack.remove(navStack.size()-1);
+            // e.g. welcome swipe/dot to an earlier page: truncate
+            // the stack back to that page — drop its stacked copy
+            // AND anything stacked above it (dot jump over pages),
+            // so the next Back continues from there instead of
+            // resurfacing a page in between.
+            for(int i=navStack.size()-1;i>=0;i--){
+                if(navStack.get(i).same(now)){
+                    while(navStack.size()>i)
+                        navStack.remove(navStack.size()-1);
+                    break;
+                }
+            }
         }else if(!replace){
             if(navStack.isEmpty()
                     ||!navStack.get(navStack.size()-1).same(navShown))
@@ -203,8 +230,41 @@ public class MainActivity extends Activity {
     Fetcher.CancelToken refreshToken;
     final Handler ui=new Handler(Looper.getMainLooper());
 
+    // Held as Object so no API-33 type is in a field signature
+    // (class must load cleanly on minSdk 26..32, where the
+    // manifest flag is ignored and onBackPressed() still runs).
+    Object predictiveBackCallback=null;
+    void registerPredictiveBack(){
+        if(Build.VERSION.SDK_INT<33) return;
+        android.window.OnBackInvokedCallback cb=
+            new android.window.OnBackInvokedCallback(){
+                @Override public void onBackInvoked(){
+                    // Same logic as button/header arrow. Calling
+                    // the method directly does not re-dispatch
+                    // through the system, so no recursion; the
+                    // super.onBackPressed() exit paths inside
+                    // still finish the activity.
+                    onBackPressed();
+                }
+            };
+        predictiveBackCallback=cb;
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            cb);
+    }
+    void unregisterPredictiveBack(){
+        if(Build.VERSION.SDK_INT<33||predictiveBackCallback==null)
+            return;
+        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+            (android.window.OnBackInvokedCallback)
+                predictiveBackCallback);
+        predictiveBackCallback=null;
+    }
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
+        // Before splash/first page, so Back anywhere (splash
+        // included) reaches onBackPressed() on Android 13+.
+        registerPredictiveBack();
         loadPal();
         Fetcher.useXPublicApi=Prefs.sp(this)
             .getBoolean("x_public_api",true);
@@ -278,6 +338,7 @@ public class MainActivity extends Activity {
         else handleIntent(i);
     }
     @Override protected void onDestroy(){
+        unregisterPredictiveBack();
         if(splashAnim!=null){
             splashAnim.removeAllListeners(); splashAnim.cancel();
             splashAnim=null;
@@ -565,6 +626,16 @@ public class MainActivity extends Activity {
     // ---------- shell ----------
     void rebuild(){
         loadPal(); loadData();
+        // Detail of an account that no longer exists (deleted /
+        // restored away / stale restored state): land on its tab
+        // list as a REPLACE transition, with header and bottom
+        // nav built for that page — never stack the dead Detail.
+        if(screen==SCR_DETAIL){
+            boolean exists=false;
+            for(Db.Account a:accounts)
+                if(a.id==detailId){ exists=true; break; }
+            if(!exists){ screen=SCR_MAIN; navReplaceOnce=true; }
+        }
         // Persistent host: replacing the whole content view flashed
         // the dark window background; the splash overlay (if any)
         // must also survive rebuilds underneath it.
@@ -1663,7 +1734,8 @@ public class MainActivity extends Activity {
     void buildDetail(LinearLayout content){
         if(historyForId!=detailId){ historyForId=detailId; historyShown=60; }
         Db.Account a=Db.get(this).account(detailId);
-        if(a==null){ screen=SCR_MAIN; buildHome(content); return; }
+        if(a==null){ screen=SCR_MAIN; navReplaceOnce=true;
+            buildHome(content); return; } // safety net; see rebuild()
         List<Db.Entry> e=es(a);
         long cur=Db.current(e);
         LinearLayout hero=card();
@@ -3629,7 +3701,7 @@ public class MainActivity extends Activity {
                "All data stays on your phone. Internet only for public counts, update checks and other-app download links in Developer Info.")},
             {"📱",t("আমার অন্য App","My Other Apps"),
              t("Developer Info পেজে Developer-এর বাকি ৫টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
-               "Developer Info lists the developer's other five apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
+               "Developer Info lists the developer's other eight apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
         };
         // Tier per feature above (same order): true = Advanced column,
         // false = Normal column. Nothing is removed or locked — both
@@ -3739,17 +3811,10 @@ public class MainActivity extends Activity {
         c.setContentDescription(name+" — "+buttonText);
         c.setOnClickListener(v->openPromoDownload(name,url));
 
-        TextView serialView=tv(String.format(Locale.US,"%02d",serial),
-            12,0xFFE8C766,true);
-        LinearLayout.LayoutParams sp=lp(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT);
-        sp.gravity=Gravity.START;
-        serialView.setLayoutParams(sp);
-        c.addView(serialView);
-
+        FrameLayout logoWrap=new FrameLayout(this);
+        logoWrap.setLayoutParams(lp(dp(76),dp(76)));
         ImageView logo=new ImageView(this);
-        logo.setLayoutParams(lp(dp(76),dp(76)));
+        logo.setLayoutParams(new FrameLayout.LayoutParams(dp(76),dp(76)));
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         logo.setImageResource(logoRes);
         logo.setContentDescription(name+" logo");
@@ -3759,7 +3824,17 @@ public class MainActivity extends Activity {
                 outline.setRoundRect(0,0,view.getWidth(),view.getHeight(),dp(18));
             }
         });
-        c.addView(logo);
+        logoWrap.addView(logo);
+        TextView serialView=tv(String.valueOf(serial),10,0xFF1A1405,true);
+        serialView.setGravity(Gravity.CENTER);
+        GradientDrawable badgeBg=new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.OVAL); badgeBg.setColor(0xFFD4AF37);
+        serialView.setBackground(badgeBg);
+        FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(dp(20),dp(20));
+        sp.gravity=Gravity.BOTTOM|Gravity.END;
+        serialView.setLayoutParams(sp);
+        logoWrap.addView(serialView);
+        c.addView(logoWrap);
 
         TextView appName=tv(name,15,Color.WHITE,true);
         appName.setGravity(Gravity.CENTER);
@@ -3809,7 +3884,20 @@ public class MainActivity extends Activity {
              "Grow knowledge, be a Master.","Open Now",
              "https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk",
              Boolean.FALSE},
+            {R.drawable.promo_weather_app,"My Weather App",
+             "Weather, alerts and disasters.","Open Now",
+             "https://github.com/Mashrafe0274/MyWeatherApp/releases/latest/download/MyWeatherApp.apk",
+             Boolean.FALSE},
+            {R.drawable.promo_calculator_pro,"My Calculator Pro",
+             "Fast, exact, professional.","Open Now",
+             "https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk",
+             Boolean.FALSE},
+            {R.drawable.promo_theme,"My Theme",
+             "Dark wallpapers, themes and fonts.","Open Now",
+             "https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk",
+             Boolean.FALSE},
         };
+        int[] serials={1,2,3,5,6,7,8,9};
         for(int i=0;i<apps.length;i+=2){
             LinearLayout r=row();
             r.setGravity(Gravity.TOP);
@@ -3818,7 +3906,7 @@ public class MainActivity extends Activity {
                 int index=i+j;
                 if(index<apps.length){
                     Object[] app=apps[index];
-                    r.addView(promoAppCard(index+1,(Integer)app[0],
+                    r.addView(promoAppCard(serials[index],(Integer)app[0],
                         (String)app[1],(String)app[2],(String)app[3],
                         (String)app[4],(Boolean)app[5]));
                 }else{
@@ -3871,8 +3959,8 @@ public class MainActivity extends Activity {
         info.addView(settingRow("🔨","Developer Build",
             "v"+UpdateChecker.currentVersion(this)
             +" (versionCode "+buildNo+") • "
-            +t("Back Navigation ঠিকসহ",
-               "with fixed Back navigation"),()->
+            +t("Predictive Backসহ Back Navigation ঠিক",
+               "with predictive Back navigation fixed"),()->
                 toast("Developer Build v"
                     +UpdateChecker.currentVersion(this)
                     +" ("+buildNo+")")));
