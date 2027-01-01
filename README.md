@@ -4,12 +4,16 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 2.3 (versionCode 14)
+- **Version:** 2.4 (versionCode 15)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v2.4 Developer Info:** আমার অন্য App তালিকা থেকে **My Theme**
+  সরানো হয়েছে। বাকি **৮টি** App Serial অনুযায়ী আছে (নিজের App
+  বাদে), **My Ramadan** এখন Serial **৯**
 
 - **v2.3 Backup Folder ঠিক:** আগে **Google Drive** চাপলেও
   Folder বাছাই File Manager-এই খুলত (দুটি অপশনই একই
@@ -134,7 +138,7 @@ Track করার Android App।
 - উপরের Bar-এ Profile Icon (চাপলেই Profile); Profile-এ ছোট Edit অপশন —
   এক পেজে নাম/Bio/Gallery থেকে ছবি (Photo Picker, File Manager নয়),
   সব এক Save-এ; শুরুতে সব ফাঁকা, কোনো Personal Example নেই
-- Developer Info (Version, Developer Build ও বাকি ৯টি App-এর
+- Developer Info (Version, Developer Build ও বাকি ৮টি App-এর
   Logo/নাম/Open Now–Play Now Promotionসহ), Privacy Policy,
   Bug Report (whyitworks.science@gmail.com), সব Feature পেজ
   (এক তালিকায়; সবই Free)

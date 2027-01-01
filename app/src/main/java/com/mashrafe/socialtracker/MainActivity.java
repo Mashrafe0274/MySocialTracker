@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v2.3 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.4 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -3786,8 +3786,8 @@ public class MainActivity extends Activity {
              t("সব Data ফোনেই থাকে। Internet শুধু Public Count, Update Check ও Developer Info-র অন্য App Download Link-এর জন্য।",
                "All data stays on your phone. Internet only for public counts, update checks and other-app download links in Developer Info.")},
             {"📱",t("আমার অন্য App","My Other Apps"),
-             t("Developer Info পেজে Developer-এর বাকি ৯টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
-               "Developer Info lists the developer's other nine apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
+             t("Developer Info পেজে Developer-এর বাকি ৮টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
+               "Developer Info lists the developer's other eight apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
         };
         // One list for everyone — no tiers, nothing locked.
         LinearLayout head=card();
@@ -3954,16 +3954,12 @@ public class MainActivity extends Activity {
              "Fast, exact, professional.","Open Now",
              "https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk",
              Boolean.FALSE},
-            {R.drawable.promo_theme,"My Theme",
-             "Dark wallpapers, themes and fonts.","Open Now",
-             "https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk",
-             Boolean.FALSE},
             {R.drawable.promo_ramadan,"My Ramadan",
              "Ramadan, prayer & peace.","Open Now",
              "https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk",
              Boolean.FALSE},
         };
-        int[] serials={1,2,3,5,6,7,8,9,10};
+        int[] serials={1,2,3,5,6,7,8,9};
         for(int i=0;i<apps.length;i+=2){
             LinearLayout r=row();
             r.setGravity(Gravity.TOP);
