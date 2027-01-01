@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v2.1 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.2 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -385,6 +385,16 @@ public class MainActivity extends Activity {
             screen=SCR_LOCK; navStack.clear();
         }
         if(root!=null) rebuild();
+        // Update popup resume: if a newer version is pending and
+        // the user did not tap Later for it, show the popup again
+        // when returning to the app (never over splash/lock/intro,
+        // never twice — showUpdatePopup guards duplicates).
+        if(!splashShowing&&screen!=SCR_LOCK&&screen!=SCR_WELCOME){
+            String pending=UpdateChecker.pendingVersion(this);
+            if(!pending.isEmpty()&&!pending.equals(
+                    Prefs.sp(this).getString("dismissed_version","")))
+                ui.postDelayed(this::showUpdatePopup,600);
+        }
     }
     static boolean repairDone=false;
     /** Once per app open: accounts saved with a guessed name or no
@@ -2848,23 +2858,111 @@ public class MainActivity extends Activity {
             }));
         content.addView(rc);
 
-        // backup (simple): Refresh re-backs up to the chosen folder,
-        // Restore brings it back, small Change Folder option.
+        // backup: File Manager OR Google Drive folder (system
+        // picker / SAF), Refresh, Restore (Yes/No), Change Folder,
+        // last-backup time + success/failure, daily 9:00 pm
+        // Asia/Dhaka auto backup even with the app closed.
         content.addView(section(t("💾 Backup","💾 Backup")));
         LinearLayout bc=card();
         String folderName=backupFolderName();
+        boolean hasFolder=!backupFolderUri().isEmpty();
+        String locType=Prefs.sp(this)
+            .getString("backup_location_type","");
         long lastBackup=Prefs.sp(this).getLong("last_backup_at",0);
-        bc.addView(tv(folderName.isEmpty()
-            ?t("Backup Folder বাছাই করা হয়নি। একবার Folder বাছুন — "
-               +"তারপর Refresh চাপলেই সর্বশেষ Data সেখানে Backup হবে, "
-               +"আর Data বদলালে নিজে নিজেই Backup হয়ে যাবে।",
-               "No backup folder chosen yet. Choose one once — then "
-               +"Refresh backs up the latest data there, and changes "
-               +"back up automatically.")
-            :t("📁 Folder: ","📁 Folder: ")+folderName
-             +(lastBackup>0?t("\nশেষ Backup: ","\nLast backup: ")
-                 +Prefs.timeLabel(this,lastBackup):""),
-            12,pal.muted,false));
+        boolean lastOk=Prefs.sp(this).getBoolean("last_backup_ok",true);
+        long lastErrAt=Prefs.sp(this)
+            .getLong("last_backup_error_at",0);
+        StringBuilder bstat=new StringBuilder();
+        if(!hasFolder){
+            bstat.append(t(
+                "Backup Folder বাছাই করা হয়নি। নিচের দুটি অপশনের "
+                +"একটি বেছে Folder দিন — File Manager-এর Folder, "
+                +"অথবা Google Drive-এর Folder। তারপর প্রতিদিন "
+                +"রাত ৯টায় (বাংলাদেশ সময়) App বন্ধ থাকলেও "
+                +"নিজে নিজে Backup হবে, Data বদলালেও হবে।",
+                "No backup folder chosen yet. Pick one of the two "
+                +"options below — a File Manager folder or a "
+                +"Google Drive folder. Then backup runs by itself "
+                +"every day at 9:00 pm (Bangladesh time), even "
+                +"with the app closed, and whenever data changes."));
+        }else{
+            bstat.append("drive".equals(locType)
+                ?t("☁️ Google Drive Folder: ","☁️ Google Drive folder: ")
+                :t("📁 File Manager Folder: ","📁 File Manager folder: "));
+            bstat.append(folderName.isEmpty()
+                ?t("(নাম পড়া যায়নি)","(name unavailable)"):folderName);
+            bstat.append(t("\n🕘 Auto Backup: প্রতিদিন রাত ৯টা "
+                +"(বাংলাদেশ সময়), App বন্ধ থাকলেও — Notification "
+                +"আসবে না।",
+                "\n🕘 Auto backup: daily 9:00 pm (Bangladesh "
+                +"time), even with the app closed — no notification."));
+            if(lastBackup>0)
+                bstat.append(t("\n✅ শেষ Backup: ","\n✅ Last backup: ")
+                    +Prefs.timeLabel(this,lastBackup));
+            else
+                bstat.append(t("\nশেষ Backup: এখনো হয়নি",
+                    "\nLast backup: not yet"));
+            if(!lastOk&&lastErrAt>lastBackup)
+                bstat.append(t("\n⚠️ শেষ চেষ্টা ব্যর্থ হয়েছে (",
+                    "\n⚠️ Last attempt failed (")
+                    +Prefs.timeLabel(this,lastErrAt)
+                    +t(") — Folder/Permission ঠিক আছে কিনা দেখুন।",
+                       ") — check the folder/permission."));
+        }
+        bc.addView(tv(bstat.toString(),12,pal.muted,false));
+        // permission warnings (folder grant lost / exact alarm off)
+        if(hasFolder&&!BackupManager.hasPermission(this)){
+            TextView warn=tv(t(
+                "⚠️ এই Folder-এর Permission আর নেই — Backup হবে না। "
+                +"নিচে Change Folder দিয়ে আবার Folder বেছে দিন।",
+                "⚠️ Permission for this folder is gone — backup "
+                +"cannot run. Choose the folder again below."),
+                12,pal.red,true);
+            warn.setPadding(0,dp(8),0,0); bc.addView(warn);
+        }
+        if(!Prefs.canExactAlarm(this)){
+            TextView warn=tv(t(
+                "⚠️ Exact Alarm Permission বন্ধ — রাত ৯টার Auto "
+                +"Backup কিছুটা দেরিতে হতে পারে। ঠিক করতে এখানে চাপুন।",
+                "⚠️ Exact-alarm permission is off — the 9:00 pm "
+                +"auto backup may run late. Tap here to fix."),
+                12,pal.red,true);
+            warn.setPadding(0,dp(8),0,0); warn.setClickable(true);
+            warn.setOnClickListener(v->{
+                suppressAutoLockOnce=true;
+                try{ startActivity(new Intent(
+                    android.provider.Settings
+                        .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:"+getPackageName())));
+                }catch(Exception e){ toast(t(
+                    "Settings খোলা যায়নি","Could not open Settings")); }
+            });
+            bc.addView(warn);
+        }
+        // two location options
+        LinearLayout locRow=row(); locRow.setPadding(0,dp(12),0,0);
+        Button fileBtn=("file".equals(locType)&&hasFolder)
+            ?primaryBtn(t("📁 File Manager","📁 File Manager"))
+            :ghostBtn(t("📁 File Manager","📁 File Manager"));
+        fileBtn.setOnClickListener(v->pickBackupFolder("file"));
+        locRow.addView(fileBtn,lpW(1f));
+        View locGap=new View(this); locGap.setLayoutParams(lp(dp(10),1));
+        locRow.addView(locGap);
+        Button driveBtn=("drive".equals(locType)&&hasFolder)
+            ?primaryBtn(t("☁️ Google Drive","☁️ Google Drive"))
+            :ghostBtn(t("☁️ Google Drive","☁️ Google Drive"));
+        driveBtn.setOnClickListener(v->pickBackupFolder("drive"));
+        locRow.addView(driveBtn,lpW(1f));
+        bc.addView(locRow);
+        TextView locHint=tv(t(
+            "Google Drive বাছলে Folder বাছাইয়ের পর্দায় বাম দিক "
+            +"থেকে Google Drive-এ ঢুকে আপনার Folderটি বেছে দিন "
+            +"(ফোনে Google Drive App ও Sign-in লাগবে)।",
+            "For Google Drive, in the folder picker open Google "
+            +"Drive from the side menu and choose your folder "
+            +"(needs the Drive app signed in on this phone)."),
+            11,pal.muted,false);
+        locHint.setPadding(0,dp(6),0,0); bc.addView(locHint);
         Button refreshBackup=primaryBtn(t("🔄 Refresh Backup",
             "🔄 Refresh Backup"));
         LinearLayout.LayoutParams rbp=lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2879,12 +2977,12 @@ public class MainActivity extends Activity {
         rsp.setMargins(0,dp(8),0,0); restoreBackup.setLayoutParams(rsp);
         restoreBackup.setOnClickListener(v->restoreBackup());
         bc.addView(restoreBackup);
-        TextView changeFolder=tv(folderName.isEmpty()
-            ?t("📁 Folder বাছুন","📁 Choose Folder")
-            :t("Folder বদলান","Change Folder"),12,pal.gold,true);
+        TextView changeFolder=tv(t("Change Folder","Change Folder"),
+            12,pal.gold,true);
         changeFolder.setPadding(0,dp(10),0,0);
         changeFolder.setClickable(true);
-        changeFolder.setOnClickListener(v->pickBackupFolder());
+        changeFolder.setOnClickListener(v->pickBackupFolder(
+            locType.isEmpty()?"file":locType));
         bc.addView(changeFolder);
         content.addView(bc);
 
@@ -3526,11 +3624,9 @@ public class MainActivity extends Activity {
     }
 
 
-    // ---------- FEATURE COMPARISON: Normal vs Advanced (two columns) ----------
-    // This app has NO Premium/paid system: every feature is free for
-    // everyone. The two columns only group features for clarity —
-    // Normal (সাধারণ, everyday core) on the left, Advanced (উন্নত,
-    // extra power) on the right — and the page says so honestly.
+    // ---------- FEATURE LIST (single list, no tiers) ----------
+    // Every feature is free for everyone, so there is no tier /
+    // comparison presentation — just one clear list.
     // Colours come from pal.* so Dark/Mid/Light and every accent
     // stay readable; text always wraps (never single-line/ellipsised).
     void wrapText(TextView v){
@@ -3571,20 +3667,10 @@ public class MainActivity extends Activity {
         TextView de=tv(desc,12,pal.muted,false); wrapText(de); c.addView(de);
         return c;
     }
-    /** Side-by-side Normal | Advanced container (equal widths, top-aligned). */
-    LinearLayout featureTwoColumns(LinearLayout normal,LinearLayout advanced){
-        LinearLayout r=row();
-        r.setGravity(Gravity.TOP);
-        r.setPadding(dp(14),dp(6),dp(14),dp(6));
-        r.addView(normal,lpW(1f));
-        View gap=new View(this); gap.setLayoutParams(lp(dp(8),1));
-        r.addView(gap);
-        r.addView(advanced,lpW(1f));
-        return r;
-    }
-    /** Compact Normal-vs-Advanced summary (welcome intro, last page). */
+    /** Compact feature summary (welcome intro, last page) — one
+     *  list; this app has no tiers, everything is for everyone. */
     LinearLayout featureCompareSummary(){
-        String[] normal={
+        String[] items={
             t("✓ Welcome Splash (Tap-এ Skip)","✓ Welcome splash (tap to skip)"),
             t("✓ Back-এ আগের পেজ, বন্ধ শুধু Home থেকে",
               "✓ Back = previous page, exit only from Home"),
@@ -3593,29 +3679,27 @@ public class MainActivity extends Activity {
             t("✓ Manual Count ও History","✓ Manual counts & history"),
             t("✓ Graph, Goal ও Ranking","✓ Graphs, goals & ranking"),
             t("✓ Search, Filter, Sort","✓ Search, filter, sort"),
-            t("✓ বাংলা/English, Theme","✓ Bangla/English, themes"),
-            t("✓ Developer Info-তে আমার অন্য App",
-              "✓ My other apps in Developer Info")};
-        String[] advanced={
             t("✓ Auto Fetch ও Refresh","✓ Auto fetch & refresh"),
             t("✓ Dashboard ও Compare","✓ Dashboard & compare"),
             t("✓ Watchlist ও আনুমানিক Value","✓ Watchlist & est. value"),
-            t("✓ Backup ও Restore","✓ Backup & restore"),
+            t("✓ Backup (File Manager / Google Drive) ও Restore",
+              "✓ Backup (File Manager / Google Drive) & restore"),
             t("✓ Password Lock ও Alert","✓ Password lock & alerts"),
-            t("✓ Home Widget","✓ Home widget")};
-        LinearLayout nc=featureColumn("🟢 Normal\nসাধারণ",
-            t("প্রতিদিনের মূল Feature","Everyday core features"),false);
-        LinearLayout ac=featureColumn("⭐ Advanced\nউন্নত",
-            t("বাড়তি সুবিধা — এগুলোও Free","Extra power — also free"),true);
-        for(String x:normal){
+            t("✓ Home Widget","✓ Home widget"),
+            t("✓ বাংলা/English, Theme","✓ Bangla/English, themes"),
+            t("✓ Developer Info-তে আমার অন্য App",
+              "✓ My other apps in Developer Info")};
+        LinearLayout c=featureColumn(t("⭐ সব Feature","⭐ All Features"),
+            t("সবই সবার জন্য চালু","Everything is on for everyone"),
+            false);
+        for(String x:items){
             TextView v=tv(x,12,pal.text,false); wrapText(v);
-            v.setPadding(0,0,0,dp(7)); nc.addView(v);
+            v.setPadding(0,0,0,dp(7)); c.addView(v);
         }
-        for(String x:advanced){
-            TextView v=tv(x,12,pal.text,false); wrapText(v);
-            v.setPadding(0,0,0,dp(7)); ac.addView(v);
-        }
-        return featureTwoColumns(nc,ac);
+        LinearLayout wrap=col();
+        wrap.setPadding(dp(14),dp(6),dp(14),dp(6));
+        wrap.addView(c);
+        return wrap;
     }
 
     // ---------- FEATURES / PRIVACY / DEV ----------
@@ -3661,9 +3745,9 @@ public class MainActivity extends Activity {
             {"🔍",t("Search, Filter, Sort","Search, Filter, Sort"),
              t("নাম/Username/Platform দিয়ে খুঁজুন; Personal/Business Filter; Followers/নাম/Growth অনুযায়ী সাজান।",
                "Search by name/username/platform; Personal/Business filter; sort by followers/name/growth.")},
-            {"💾",t("সহজ Backup ও Restore","Simple Backup & Restore"),
-             t("একবার Backup Folder বাছুন — Refresh Backup চাপলেই সর্বশেষ Data সেখানে Backup হবে, Data বদলালে নিজে নিজেই হবে। Restore দিয়ে ফিরিয়ে আনুন, ছোট Change Folder অপশনও আছে।",
-               "Choose a backup folder once — Refresh Backup saves the latest data there, and changes back up automatically. Restore brings it back; a small Change Folder option is included.")},
+            {"💾",t("Backup ও Restore","Backup & Restore"),
+             t("File Manager বা Google Drive — যেকোনো একটি Folder বাছুন। প্রতিদিন রাত ৯টায় (বাংলাদেশ সময়) App বন্ধ থাকলেও নিজে নিজে Backup হবে (Notification আসবে না), Data বদলালেও হবে। Refresh Backup, Restore (হ্যাঁ/না), Change Folder ও শেষ Backup-এর সময় Settings-এ আছে।",
+               "Choose a File Manager or Google Drive folder. Backup runs by itself daily at 9:00 pm (Bangladesh time) even with the app closed (no notification), and whenever data changes. Refresh, Restore (Yes/No), Change Folder and last-backup time are in Settings.")},
             {"⬆️",t("App Update","App Updates"),
              t("GitHub Release থেকে Update Check, What Is New Popup, Download ও Install — সব App-এর ভেতরেই।",
                "GitHub Releases update check, What Is New popup, download and install in-app.")},
@@ -3700,53 +3784,29 @@ public class MainActivity extends Activity {
              t("সব Data ফোনেই থাকে। Internet শুধু Public Count, Update Check ও Developer Info-র অন্য App Download Link-এর জন্য।",
                "All data stays on your phone. Internet only for public counts, update checks and other-app download links in Developer Info.")},
             {"📱",t("আমার অন্য App","My Other Apps"),
-             t("Developer Info পেজে Developer-এর বাকি ৫টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
-               "Developer Info lists the developer's other eight apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
+             t("Developer Info পেজে Developer-এর বাকি ৯টি App Serial অনুযায়ী Logo, নাম ও ছোট পরিচিতিসহ আছে। Open Now বা Play Now চাপলেই GitHub থেকে সবসময় Latest Version Download হবে।",
+               "Developer Info lists the developer's other nine apps in serial order with logo, name and a short line. Tap Open Now or Play Now to download the latest version from GitHub.")},
         };
-        // Tier per feature above (same order): true = Advanced column,
-        // false = Normal column. Nothing is removed or locked — both
-        // columns are free for everyone (no Premium/paid system).
-        boolean[] advanced={false,false,false,true,false,true,true,
-            false,false,false,false,true,false,true,false,false,false,
-            false,true,true,true,true,true,true,true,false,false};
-        int normalCount=0,advancedCount=0;
-        for(int i=0;i<feats.length;i++){
-            if(i<advanced.length&&advanced[i]) advancedCount++;
-            else normalCount++;
-        }
-        // Honest header: no Premium exists in this app.
+        // One list for everyone — no tiers, nothing locked.
         LinearLayout head=card();
-        TextView ht=tv(t("Normal বনাম Advanced — সবই Free ✅",
-            "Normal vs Advanced — everything is free ✅"),
+        TextView ht=tv(t("⭐ সব Feature — সবই Free ✅",
+            "⭐ All Features — everything is free ✅"),
             16,pal.gold,true);
         ht.setGravity(Gravity.CENTER); wrapText(ht); head.addView(ht);
         TextView hb=tv(t(
-            "এই App-এ কোনো Premium বা Paid Feature নেই — টাকা দিয়ে কিছু "
-            +"Unlock করতে হয় না। বোঝার সুবিধার জন্য Featureগুলো দুই "
-            +"কলামে সাজানো: বামে Normal (সাধারণ), ডানে Advanced "
-            +"(উন্নত)। দুই কলামের সব Featureই সবার জন্য চালু।",
-            "This app has no Premium or paid features — nothing to "
-            +"unlock with money. For clarity, features are shown in "
-            +"two columns: Normal on the left, Advanced on the right. "
-            +"Every feature in both columns is available to everyone."),
+            "নিচের সব Featureই সবার জন্য চালু — কিছুই Unlock করতে "
+            +"হয় না।",
+            "Every feature below is on for everyone — nothing to "
+            +"unlock."),
             13,pal.muted,false);
         hb.setGravity(Gravity.CENTER); wrapText(hb);
         hb.setPadding(0,dp(6),0,0); head.addView(hb);
         content.addView(head);
-        LinearLayout normalCol=featureColumn("🟢 Normal\nসাধারণ",
-            Prefs.num(this,String.valueOf(normalCount))
-            +t("টি Feature • প্রতিদিনের মূল কাজ",
-               " features • everyday core"),false);
-        LinearLayout advancedCol=featureColumn("⭐ Advanced\nউন্নত",
-            Prefs.num(this,String.valueOf(advancedCount))
-            +t("টি Feature • বাড়তি সুবিধা, এগুলোও Free",
-               " features • extra power, also free"),true);
-        for(int i=0;i<feats.length;i++){
-            boolean adv=i<advanced.length&&advanced[i];
-            (adv?advancedCol:normalCol).addView(
-                featureMiniCard(feats[i][0],feats[i][1],feats[i][2],adv));
-        }
-        content.addView(featureTwoColumns(normalCol,advancedCol));
+        LinearLayout list=col();
+        list.setPadding(dp(14),dp(6),dp(14),dp(6));
+        for(String[] f:feats)
+            list.addView(featureMiniCard(f[0],f[1],f[2],false));
+        content.addView(list);
     }
     void buildPrivacy(LinearLayout content){
         LinearLayout c=card();
@@ -3896,8 +3956,12 @@ public class MainActivity extends Activity {
              "Dark wallpapers, themes and fonts.","Open Now",
              "https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk",
              Boolean.FALSE},
+            {R.drawable.promo_ramadan,"My Ramadan",
+             "Ramadan, prayer & peace.","Open Now",
+             "https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk",
+             Boolean.FALSE},
         };
-        int[] serials={1,2,3,5,6,7,8,9};
+        int[] serials={1,2,3,5,6,7,8,9,10};
         for(int i=0;i<apps.length;i+=2){
             LinearLayout r=row();
             r.setGravity(Gravity.TOP);
@@ -3959,8 +4023,8 @@ public class MainActivity extends Activity {
         info.addView(settingRow("🔨","Developer Build",
             "v"+UpdateChecker.currentVersion(this)
             +" (versionCode "+buildNo+") • "
-            +t("Predictive Backসহ Back Navigation ঠিক",
-               "with predictive Back navigation fixed"),()->
+            +t("Backup: File Manager/Google Drive, রাত ৯টায় Auto",
+               "Backup: File Manager/Google Drive, 9:00 pm auto"),()->
                 toast("Developer Build v"
                     +UpdateChecker.currentVersion(this)
                     +" ("+buildNo+")")));
@@ -4075,64 +4139,19 @@ public class MainActivity extends Activity {
     }
 
     // ---------- BACKUP ----------
+    // Engine lives in BackupManager (shared with the daily 9:00 pm
+    // alarm receiver): SAF folder (File Manager / Google Drive),
+    // corruption guard with -prev copy + read-back verification,
+    // last time + success/failure recorded, never a notification.
     String buildBackupJson() throws Exception{
-        JSONObject root=new JSONObject();
-        root.put("app","My Social Tracker");
-        root.put("backupVersion",1);
-        root.put("exportedAt",System.currentTimeMillis());
-        root.put("profileName",Prefs.profileName(this));
-        root.put("profileBio",Prefs.profileBio(this));
-        JSONArray accs=new JSONArray();
-        for(Db.Account a:Db.get(this).accounts()){
-            JSONObject o=new JSONObject();
-            o.put("platform",a.platform); o.put("name",a.name);
-            o.put("username",a.username); o.put("category",a.category);
-            o.put("goal",a.goal); o.put("autoFetch",a.autoFetch);
-            o.put("lastUpdated",a.lastUpdated); o.put("lastSource",a.lastSource);
-            o.put("imageUrl",a.imageUrl==null?"":a.imageUrl);
-            o.put("watchlist",a.watchlist);
-            o.put("valuePer1000",a.valuePer1000);
-            o.put("created",a.created);
-            JSONArray esArr=new JSONArray();
-            for(Db.Entry e:Db.get(this).entries(a.id)){
-                JSONObject eo=new JSONObject();
-                eo.put("date",e.date); eo.put("count",e.count);
-                eo.put("source",e.source);
-                esArr.put(eo);
-            }
-            o.put("entries",esArr);
-            accs.put(o);
-        }
-        root.put("accounts",accs);
-        return root.toString(2);
+        return BackupManager.buildBackupJson(this);
     }
-    // ---------- BACKUP (simple: one folder, Refresh, Restore) ----------
-    static final String BACKUP_FILE="MySocialTracker-backup.json";
-    final Object backupLock=new Object();
-
-    String backupFolderUri(){
-        return Prefs.sp(this).getString("backup_folder_uri","");
-    }
-    String backupFolderName(){
-        String uri=backupFolderUri();
-        if(uri.isEmpty()) return "";
-        try{
-            Uri tree=Uri.parse(uri);
-            String docId=DocumentsContract.getTreeDocumentId(tree);
-            Uri docUri=DocumentsContract
-                .buildDocumentUriUsingTree(tree,docId);
-            try(Cursor cur=getContentResolver().query(docUri,
-                    new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                    null,null,null)){
-                if(cur!=null&&cur.moveToFirst()&&!cur.isNull(0))
-                    return cur.getString(0);
-            }
-            String tail=docId.contains(":")
-                ?docId.substring(docId.indexOf(':')+1):docId;
-            return tail.isEmpty()?docId:tail;
-        }catch(Exception e){ return ""; }
-    }
-    void pickBackupFolder(){
+    String pendingBackupType="file";
+    String backupFolderUri(){ return BackupManager.folderUri(this); }
+    String backupFolderName(){ return BackupManager.folderName(this); }
+    void pickBackupFolder(){ pickBackupFolder("file"); }
+    void pickBackupFolder(String type){
+        pendingBackupType=type;
         suppressAutoLockOnce=true;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -4142,90 +4161,40 @@ public class MainActivity extends Activity {
         catch(Exception e){ toast(t("Folder বাছাই খোলা যায়নি",
             "Could not open folder picker")); }
     }
-    /** Find (or create) the backup file inside the chosen folder. */
-    Uri backupFileUri(boolean create) throws Exception{
-        return backupNamedUri(BACKUP_FILE,create);
-    }
-    Uri backupNamedUri(String name,boolean create) throws Exception{
-        String uriStr=backupFolderUri();
-        if(uriStr.isEmpty()) return null;
-        Uri tree=Uri.parse(uriStr);
-        String treeDocId=DocumentsContract.getTreeDocumentId(tree);
-        Uri children=DocumentsContract
-            .buildChildDocumentsUriUsingTree(tree,treeDocId);
-        try(Cursor cur=getContentResolver().query(children,
-                new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                null,null,null)){
-            if(cur!=null) while(cur.moveToNext()){
-                if(name.equals(cur.getString(1)))
-                    return DocumentsContract.buildDocumentUriUsingTree(
-                        tree,cur.getString(0));
-            }
-        }
-        if(!create) return null;
-        Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,treeDocId);
-        return DocumentsContract.createDocument(getContentResolver(),
-            parent,"application/json",name);
-    }
     /** Write latest data to the chosen folder. True on success. */
     boolean writeBackupToFolder(){
-        synchronized(backupLock){
-            try{
-                if(!dbError.isEmpty()) return false;
-                // build + validate BEFORE touching the existing file
-                String json=buildBackupJson();
-                JSONObject check=new JSONObject(json);
-                if(check.optJSONArray("accounts")==null) return false;
-                Uri file=backupFileUri(true);
-                if(file==null) return false;
-                // keep the previous backup as -prev (best effort)
-                try{
-                    String old=readAll(file);
-                    if(old!=null&&old.length()>10){
-                        Uri prev=backupNamedUri(
-                            "MySocialTracker-backup-prev.json",true);
-                        if(prev!=null) try(OutputStream po=
-                                getContentResolver()
-                                    .openOutputStream(prev,"wt")){
-                            if(po!=null) po.write(old
-                                .getBytes(StandardCharsets.UTF_8));
-                        }
-                    }
-                }catch(Exception ignored){}
-                try(OutputStream out=getContentResolver()
-                        .openOutputStream(file,"wt")){
-                    if(out==null) return false;
-                    out.write(json.getBytes(StandardCharsets.UTF_8));
-                    out.flush();
-                }
-                Prefs.sp(this).edit()
-                    .putLong("last_backup_at",System.currentTimeMillis())
-                    .apply();
-                return true;
-            }catch(Exception e){ return false; }
-        }
+        if(!dbError.isEmpty()) return false;
+        return BackupManager.writeBackup(this);
     }
     /** Manual Refresh button: re-back up latest data to the folder. */
     void refreshBackup(){
         if(backupFolderUri().isEmpty()){
-            toast(t("আগে Backup Folder বাছুন","Choose a backup folder first"));
-            pickBackupFolder();
+            toast(t("আগে Backup Folder বাছুন — File Manager বা "
+                    +"Google Drive",
+                    "Choose a backup folder first — File Manager "
+                    +"or Google Drive"));
             return;
+        }
+        if(!BackupManager.hasPermission(this)){
+            toast(t("⚠️ Folder-এর Permission নেই — Change Folder "
+                    +"দিয়ে আবার বেছে দিন।",
+                    "⚠️ Folder permission is gone — choose it "
+                    +"again with Change Folder."));
+            rebuild(); return;
         }
         toast(t("Backup হচ্ছে…","Backing up…"));
         new Thread(()->{
             boolean ok=writeBackupToFolder();
-            ui.post(()->{
-                if(ok){ rebuild();
-                    toast(t("Backup হয়েছে ✅","Backup done ✅")); }
-                else toast(t("Backup করা যায়নি — Folderটি আছে কিনা দেখুন, "
-                    +"দরকারে Folder বদলান।",
-                    "Backup failed — check the folder, or change it."));
-            });
+            ui.post(()->{ rebuild();
+                toast(ok?t("Backup হয়েছে ✅","Backup done ✅")
+                    :t("Backup করা যায়নি — Folderটি আছে কিনা দেখুন, "
+                        +"দরকারে Folder বদলান।",
+                        "Backup failed — check the folder, "
+                        +"or change it.")); });
         },"backup-refresh").start();
     }
-    /** Simple auto backup: data changed -> folder copy refreshed. */
+    /** Data changed -> folder copy refreshed (in addition to the
+     *  daily 9:00 pm Asia/Dhaka alarm, which needs no app open). */
     void autoBackupToFolder(){
         if(backupFolderUri().isEmpty()) return;
         new Thread(this::writeBackupToFolder,"backup-auto").start();
@@ -4238,7 +4207,7 @@ public class MainActivity extends Activity {
         }
         new Thread(()->{
             try{
-                Uri file=backupFileUri(false);
+                Uri file=BackupManager.backupFileUri(this,false);
                 if(file==null){
                     ui.post(()->{
                         toast(t("এই Folder-এ Backup পাওয়া যায়নি — "
@@ -4272,7 +4241,7 @@ public class MainActivity extends Activity {
         final List<List<Db.Entry>> allEs=new ArrayList<>();
         final JSONObject root;
         try{
-            root=new JSONObject(json);
+            root=BackupManager.validate(json); // checksum guard
             JSONArray arr=root.optJSONArray("accounts");
             if(arr==null) throw new Exception("no accounts");
             java.util.Set<String> seen=new java.util.HashSet<>();
@@ -4368,11 +4337,18 @@ public class MainActivity extends Activity {
     }
 
     // ---------- UPDATE POPUP ----------
-    /** Bottom popup: version + numbered Bangla changelog + Update/Later. */
+    boolean updatePopupShowing=false;
+    /** Bottom popup: version + numbered (serial) Bangla changelog
+     *  + Update/Later. Shown once at a time; Later (or Back /
+     *  outside tap / swipe down) dismisses for THIS version only —
+     *  it will not nag again on resume, but Settings → Check for
+     *  updates can reopen it. Without Later it resumes on return. */
     void showUpdatePopup(){
+        if(updatePopupShowing) return; // never stack duplicates
         if(splashShowing){ runAfterSplash(this::showUpdatePopup); return; }
         String ver=UpdateChecker.pendingVersion(this);
         if(ver.isEmpty()||isFinishing()||screen==SCR_LOCK) return;
+        updatePopupShowing=true;
         LinearLayout box=col();
         box.setBackground(roundBg(pal.surface,22,pal.gold));
         box.setPadding(dp(20),dp(18),dp(20),dp(16));
@@ -4410,6 +4386,18 @@ public class MainActivity extends Activity {
                 .putString("dismissed_version",ver).apply();
             if(holder[0]!=null) holder[0].dismiss();
         });
+        // swipe down on the popup = Later
+        final float[] downY={-1};
+        box.setOnTouchListener((v,ev)->{
+            if(ev.getAction()==android.view.MotionEvent.ACTION_DOWN)
+                downY[0]=ev.getRawY();
+            else if(ev.getAction()
+                    ==android.view.MotionEvent.ACTION_UP
+                    &&downY[0]>=0&&ev.getRawY()-downY[0]>dp(90)){
+                later.performClick(); return true;
+            }
+            return false;
+        });
         acts.addView(later,lpW(1f));
         View gap=new View(this); gap.setLayoutParams(lp(dp(10),1));
         acts.addView(gap);
@@ -4422,6 +4410,13 @@ public class MainActivity extends Activity {
         box.addView(acts);
         AlertDialog dialog=dlg().setView(box).create();
         holder[0]=dialog;
+        dialog.setOnDismissListener(d->updatePopupShowing=false);
+        // Back / outside tap behaves exactly like Later, so the
+        // popup does not silently reappear on the next resume.
+        dialog.setOnCancelListener(d->{
+            Prefs.sp(this).edit()
+                .putString("dismissed_version",ver).apply();
+        });
         dialog.show();
         // anchor to the bottom of the screen, full width
         if(dialog.getWindow()!=null){
@@ -4462,7 +4457,18 @@ public class MainActivity extends Activity {
             public void onDone(File apk,String error){
                 ui.post(()->{
                     dialog.dismiss();
-                    if(error!=null){ toast(error); return; }
+                    if(error!=null){
+                        toast(error);
+                        // Cancel/failure returns to the update
+                        // popup (retry or Later) instead of
+                        // stranding the user; a partial download
+                        // is kept and resumed on the next try.
+                        if(!UpdateChecker.pendingVersion(
+                                MainActivity.this).isEmpty())
+                            ui.postDelayed(
+                                MainActivity.this::showUpdatePopup,400);
+                        return;
+                    }
                     boolean launched=UpdateChecker.install(
                         MainActivity.this,apk);
                     if(!launched) toast(t(
@@ -4484,8 +4490,16 @@ public class MainActivity extends Activity {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                     |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }catch(Exception ignored){}
+            // Label by the provider actually picked (Drive vs local),
+            // not just which button opened the picker.
+            String auth=uri.getAuthority()==null?"":uri.getAuthority();
+            String actualType=(auth.contains("docs")
+                    ||auth.contains("drive"))?"drive":"file";
             Prefs.sp(this).edit()
-                .putString("backup_folder_uri",uri.toString()).apply();
+                .putString("backup_folder_uri",uri.toString())
+                .putString("backup_location_type",actualType)
+                .apply();
+            Prefs.scheduleBackup(this); // daily 9:00 pm Asia/Dhaka
             new Thread(()->{
                 boolean ok=writeBackupToFolder();
                 ui.post(()->{ rebuild();
@@ -4814,21 +4828,19 @@ public class MainActivity extends Activity {
         body.setGravity(Gravity.CENTER); wrapText(body); c.addView(body);
         content.addView(c);
         if(page==pages.length-1){
-            // Feature comparison in the intro too: Normal vs Advanced,
-            // side by side — honestly all free (no Premium system).
+            // Feature list in the intro too — one list, all free.
             TextView cmpTitle=tv(t(
-                "Normal বনাম Advanced — সব Featureই Free ✅",
-                "Normal vs Advanced — all features are free ✅"),
+                "সব Feature — সবই Free ✅",
+                "All features — everything is free ✅"),
                 15,pal.gold,true);
             cmpTitle.setGravity(Gravity.CENTER); wrapText(cmpTitle);
             cmpTitle.setPadding(dp(14),dp(10),dp(14),0);
             content.addView(cmpTitle);
             content.addView(featureCompareSummary());
             TextView cmpNote=tv(t(
-                "এই App-এ কোনো Premium/Paid Feature নেই। বিস্তারিত "
-                +"তালিকা: Profile → সব Feature",
-                "No Premium/paid features in this app. Full list: "
-                +"Profile → All Features"),12,pal.muted,false);
+                "বিস্তারিত তালিকা: Profile → সব Feature",
+                "Full list: Profile → All Features"),
+                12,pal.muted,false);
             cmpNote.setGravity(Gravity.CENTER); wrapText(cmpNote);
             cmpNote.setPadding(dp(14),0,dp(14),dp(4));
             content.addView(cmpNote);

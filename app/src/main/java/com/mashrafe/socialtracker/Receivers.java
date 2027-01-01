@@ -51,6 +51,23 @@ public class Receivers {
         }
     }
 
+    /** Daily 9:00 pm (Asia/Dhaka) auto backup. Runs with the app
+     *  closed, posts NO notification, then re-arms for tomorrow. */
+    public static class Backup extends BroadcastReceiver{
+        @Override public void onReceive(Context c,Intent i){
+            final PendingResult pr=goAsync();
+            final Context app=c.getApplicationContext();
+            new Thread(()->{
+                try{ BackupManager.writeBackup(app); }
+                catch(Exception ignored){}
+                finally{
+                    Prefs.scheduleBackup(app); // tomorrow 9:00 pm
+                    try{ pr.finish(); }catch(Exception ignored){}
+                }
+            },"daily-backup").start();
+        }
+    }
+
     public static class Update extends BroadcastReceiver{
         @Override public void onReceive(Context c,Intent i){
             final PendingResult pr=goAsync();

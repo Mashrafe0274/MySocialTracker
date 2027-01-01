@@ -4,12 +4,29 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 2.1 (versionCode 12)
+- **Version:** 2.2 (versionCode 13)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v2.2 Backup System:** Settings-এ দুটি অপশন — **File Manager**
+  অথবা **Google Drive** Folder (System Folder Picker/SAF দিয়ে,
+  App-এর ভেতরে Google Sign-in লাগে না)। প্রতিদিন **রাত ৯টায়
+  (Asia/Dhaka)** App বন্ধ থাকলেও Auto Backup (Notification আসে
+  না), Data বদলালেও Backup হয়। **Refresh Backup**, **Restore
+  Backup** (হ্যাঁ/না Confirm), **Change Folder**, শেষ Backup-এর
+  সময় ও সফল/ব্যর্থ অবস্থা দেখা যায়। Corruption Guard: নতুন
+  Backup যাচাই (Checksum) + আগেরটি `-prev` কপি + লেখার পর
+  Read-back যাচাই — খারাপ লেখায় ভালো Backup নষ্ট হবে না।
+  Folder Permission বা Exact Alarm বন্ধ থাকলে Settings-এ
+  সতর্কবার্তা। Update Popup ঠিক: Resume-এ ফিরে আসে (Later
+  চাপলে ওই Version-এ আর বিরক্ত করে না, Back/Swipe-ও Later-এর
+  মতোই), Download **Cancel** করলে Popup-এ ফিরে যায় ও পরেরবার
+  আংশিক Download **Resume** হয়। সব Feature এখন এক তালিকায়
+  (কোনো Tier/Premium উপস্থাপনা নেই)। Developer Info-তে
+  **My Ramadan**সহ বাকি **৯টি** App Serial অনুযায়ী
 
 - **v2.1 Predictive Back ঠিক:** Android 13+ ফোনে Back Gesture/বোতামে
   App বন্ধ হয়ে যাওয়ার সমস্যা ঠিক — এখন Predictive Back Callback
@@ -86,9 +103,10 @@ Track করার Android App।
 - Account ও মোট Line Graph, Goal Progress, পরের Milestone
   (100, 500, 1K, 5K, 10K…), গড় Growth থেকে Goal-এর আনুমানিক দিন
 - Best Grower, বড় বাড়া/কমা ও পুরনো Count-এর Alert, Search/Filter/Sort
-- **সহজ Backup:** একবার Folder বাছুন — Refresh Backup বোতামে সর্বশেষ
-  Data সেখানে Backup, Data বদলালে Auto Backup, Restore দিয়ে ফিরিয়ে আনা,
-  ছোট Change Folder অপশন (জটিল Custom Backup অপশন নেই)
+- **Backup:** File Manager/Google Drive Folder বাছুন — প্রতিদিন
+  রাত ৯টায় (Asia/Dhaka) App বন্ধ থাকলেও Auto Backup, Data বদলালে
+  Backup, Refresh/Restore (হ্যাঁ/না)/Change Folder, শেষ সময় ও
+  সফল/ব্যর্থ অবস্থা, Corruption Guardসহ
 - GitHub Releases Update: `Mashrafe0274/MySocialTracker`,
   Asset `MySocialTracker.apk`, প্রায় ১৫ মিনিট পরপর Check, প্রতি Version-এ
   একবার Notification, নিচ থেকে "What Is New In This Version" Popup
@@ -104,11 +122,10 @@ Track করার Android App।
 - উপরের Bar-এ Profile Icon (চাপলেই Profile); Profile-এ ছোট Edit অপশন —
   এক পেজে নাম/Bio/Gallery থেকে ছবি (Photo Picker, File Manager নয়),
   সব এক Save-এ; শুরুতে সব ফাঁকা, কোনো Personal Example নেই
-- Developer Info (Version, Developer Build ও বাকি ৫টি App-এর
+- Developer Info (Version, Developer Build ও বাকি ৯টি App-এর
   Logo/নাম/Open Now–Play Now Promotionসহ), Privacy Policy,
   Bug Report (whyitworks.science@gmail.com), সব Feature পেজ
-  (Normal বনাম Advanced দুই কলামে; কোনো Premium/Paid Feature নেই,
-  সবই Free)
+  (এক তালিকায়; সবই Free)
 - Home Widget: মোট Followers + আজকের পরিবর্তন, এক চাপে Count যোগ
 - সব Data ফোনেই (Offline); Internet শুধু Public Count, Update ও
   Developer Info-র অন্য App Download Link-এর জন্য

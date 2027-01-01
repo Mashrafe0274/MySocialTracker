@@ -12,7 +12,9 @@ import android.os.Build;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Calendar;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /** Settings + notifications + alarm scheduling. */
 public class Prefs {
@@ -127,7 +129,49 @@ public class Prefs {
     // ---------- alarms ----------
     /** (Re)schedule background follower refresh + update checks. */
     public static void scheduleAll(Context c){
-        scheduleFetch(c); scheduleUpdate(c);
+        scheduleFetch(c); scheduleUpdate(c); scheduleBackup(c);
+    }
+    /** Next 9:00 pm Asia/Dhaka (today if still ahead, else tomorrow). */
+    public static long nextBackupAt(){
+        Calendar cal=Calendar.getInstance(
+            TimeZone.getTimeZone("Asia/Dhaka"));
+        cal.set(Calendar.HOUR_OF_DAY,21);
+        cal.set(Calendar.MINUTE,0);
+        cal.set(Calendar.SECOND,0);
+        cal.set(Calendar.MILLISECOND,0);
+        if(cal.getTimeInMillis()<=System.currentTimeMillis())
+            cal.add(Calendar.DAY_OF_YEAR,1);
+        return cal.getTimeInMillis();
+    }
+    public static boolean canExactAlarm(Context c){
+        if(Build.VERSION.SDK_INT<31) return true;
+        AlarmManager am=(AlarmManager)
+            c.getSystemService(Context.ALARM_SERVICE);
+        return am!=null&&am.canScheduleExactAlarms();
+    }
+    /** Daily auto backup at 9:00 pm Asia/Dhaka — fires with the app
+     *  closed; exact when the system allows it, otherwise the
+     *  closest inexact window (Settings shows a warning then). */
+    public static void scheduleBackup(Context c){
+        AlarmManager am=(AlarmManager)
+            c.getSystemService(Context.ALARM_SERVICE);
+        if(am==null) return;
+        PendingIntent pi=PendingIntent.getBroadcast(c,7103,
+            new Intent(c,Receivers.Backup.class),
+            PendingIntent.FLAG_UPDATE_CURRENT
+                |PendingIntent.FLAG_IMMUTABLE);
+        long at=nextBackupAt();
+        try{
+            if(canExactAlarm(c))
+                am.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,at,pi);
+            else
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
+        }catch(Exception e){
+            try{ am.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,at,pi); }
+            catch(Exception ignored){}
+        }
     }
     public static void scheduleFetch(Context c){
         AlarmManager am=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);

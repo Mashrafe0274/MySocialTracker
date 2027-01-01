@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mashrafe.socialtracker"
-    android:versionCode="12"
-    android:versionName="2.1">
+    android:versionCode="13"
+    android:versionName="2.2">
     <!-- Data is offline in SQLite. INTERNET only for: public follower
          count fetch (no login), GitHub update check/download, and
          Developer Info other-app download links when tapped. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- daily 9:00 pm (Asia/Dhaka) auto backup, app closed too -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:label="My Social Tracker"
         android:icon="@mipmap/ic_launcher"
@@ -36,10 +38,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+                <action android:name="android.intent.action.TIME_SET"/>
             </intent-filter>
         </receiver>
         <receiver android:name=".Receivers$Fetch" android:exported="false"/>
         <receiver android:name=".Receivers$Update" android:exported="false"/>
+        <receiver android:name=".Receivers$Backup" android:exported="false"/>
         <receiver android:name=".SocialWidget" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>

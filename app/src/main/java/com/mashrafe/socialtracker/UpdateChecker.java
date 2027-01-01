@@ -245,7 +245,9 @@ public class UpdateChecker {
         DOWNLOADING=new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final java.util.concurrent.atomic.AtomicBoolean
         CHECKING=new java.util.concurrent.atomic.AtomicBoolean(false);
-    /** Cancel an in-flight update download; partial file is removed. */
+    /** Cancel an in-flight update download. The partial (.part)
+     *  file is kept, so tapping Update again RESUMES from where it
+     *  stopped (HTTP Range) instead of starting over. */
     public static void cancelDownload(){
         downloadCancelled=true;
         HttpURLConnection c=activeDownload;
@@ -279,33 +281,66 @@ public class UpdateChecker {
                 File dir=new File(app.getFilesDir(),"updates");
                 if(!dir.exists()) dir.mkdirs();
                 File out=new File(dir,ASSET); outFile=out;
+                File part=new File(dir,ASSET+".part");
+                // Resume only a partial of THIS pending version.
+                String ver=pendingVersion(app);
+                if(!ver.equals(Prefs.sp(app)
+                        .getString("part_version",""))){
+                    part.delete();
+                    Prefs.sp(app).edit()
+                        .putString("part_version",ver).apply();
+                }
+                long have=part.exists()?part.length():0;
+                long expected=Prefs.sp(app).getLong("pending_size",0);
+                if(expected>0&&have>=expected){ part.delete(); have=0; }
                 HttpURLConnection con=(HttpURLConnection)
                     new URL(url).openConnection();
                 con.setConnectTimeout(15000); con.setReadTimeout(60000);
                 con.setInstanceFollowRedirects(true);
                 con.setRequestProperty("User-Agent","MySocialTracker");
+                if(have>0)
+                    con.setRequestProperty("Range","bytes="+have+"-");
                 activeDownload=con;
-                if(con.getResponseCode()<200||con.getResponseCode()>=300)
-                    throw new Exception("HTTP "+con.getResponseCode());
-                long total=con.getContentLengthLong(),done=0;
+                int code=con.getResponseCode();
+                if(code<200||code>=300)
+                    throw new Exception("HTTP "+code);
+                boolean append=have>0&&code==206;
+                if(!append) have=0; // server ignored Range: restart
+                long total=expected>0?expected
+                    :(con.getContentLengthLong()>0
+                        ?have+con.getContentLengthLong():0);
+                long done=have;
+                if(cb!=null&&total>0)
+                    cb.onProgress((int)(done*100/total));
                 try(InputStream in=con.getInputStream();
-                    FileOutputStream fos=new FileOutputStream(out)){
+                    FileOutputStream fos=new FileOutputStream(part,append)){
                     byte[] buf=new byte[16384]; int n,lastPct=-1;
                     while((n=in.read(buf))!=-1){
                         if(downloadCancelled)
                             throw new Exception("cancelled");
                         fos.write(buf,0,n); done+=n;
                         if(total>0&&cb!=null){
-                            int pct=(int)(done*100/total);
+                            int pct=(int)Math.min(100,done*100/total);
                             if(pct!=lastPct){ lastPct=pct; cb.onProgress(pct); }
                         }
                     }
                 }
+                if(total>0&&done<total)
+                    throw new Exception("incomplete"); // .part kept
+                if(out.exists()) out.delete();
+                if(!part.renameTo(out))
+                    throw new Exception("rename failed");
                 String err=verify(app,out);
-                if(err!=null){ out.delete(); if(cb!=null)cb.onDone(null,err); return; }
+                if(err!=null){
+                    out.delete();
+                    Prefs.sp(app).edit().remove("part_version").apply();
+                    if(cb!=null)cb.onDone(null,err); return;
+                }
+                Prefs.sp(app).edit().remove("part_version").apply();
                 if(cb!=null) cb.onDone(out,null);
             }catch(Exception e){
-                if(outFile!=null) outFile.delete(); // no partial APK
+                // Keep the .part file: next Update resumes it.
+                // (Only a verified-bad complete file is deleted.)
                 if(cb!=null) cb.onDone(null,downloadCancelled
                     ?(bn?"Download বাতিল করা হয়েছে।":"Download cancelled.")
                     :(bn?"Download করা যায়নি। Internet দেখে আবার চেষ্টা করুন।"
