@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v2.2 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.3 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -2955,12 +2955,14 @@ public class MainActivity extends Activity {
         locRow.addView(driveBtn,lpW(1f));
         bc.addView(locRow);
         TextView locHint=tv(t(
-            "Google Drive বাছলে Folder বাছাইয়ের পর্দায় বাম দিক "
-            +"থেকে Google Drive-এ ঢুকে আপনার Folderটি বেছে দিন "
-            +"(ফোনে Google Drive App ও Sign-in লাগবে)।",
-            "For Google Drive, in the folder picker open Google "
-            +"Drive from the side menu and choose your folder "
-            +"(needs the Drive app signed in on this phone)."),
+            "Google Drive চাপলে Folder বাছাই সরাসরি Google "
+            +"Drive-এ খুলবে, File Manager চাপলে ফোনের Folder-এ "
+            +"খুলবে (Drive-এর জন্য ফোনে Google Drive App ও "
+            +"Sign-in লাগবে)।",
+            "Tapping Google Drive opens the folder picker "
+            +"straight in Google Drive; File Manager opens it "
+            +"in the phone folders (Drive needs the Drive app "
+            +"signed in on this phone)."),
             11,pal.muted,false);
         locHint.setPadding(0,dp(6),0,0); bc.addView(locHint);
         Button refreshBackup=primaryBtn(t("🔄 Refresh Backup",
@@ -4150,13 +4152,70 @@ public class MainActivity extends Activity {
     String backupFolderUri(){ return BackupManager.folderUri(this); }
     String backupFolderName(){ return BackupManager.folderName(this); }
     void pickBackupFolder(){ pickBackupFolder("file"); }
+    /** Initial location for the folder picker so each option opens
+     *  where its name says: Google Drive -> Drive root (or the
+     *  Drive folder already granted), File Manager -> phone
+     *  Documents (or the local folder already granted). Without
+     *  EXTRA_INITIAL_URI both buttons opened the same last-used
+     *  place (the v2.2 bug: Drive opened File Manager).
+     *  Android limit: EXTRA_INITIAL_URI is a hint the system
+     *  picker honours on stock DocumentsUI; a provider/OEM picker
+     *  may still fall back to its default, and Drive's root
+     *  document id ("root") is provider-defined, not a public
+     *  API. A previously granted tree of the same kind is exact,
+     *  so it wins whenever one exists. */
+    Uri backupPickerInitialUri(String type){
+        boolean drive="drive".equals(type);
+        try{
+            // exact: current folder, if it is of the requested kind
+            String cur=backupFolderUri();
+            if(!cur.isEmpty()){
+                Uri u=Uri.parse(cur);
+                String a=u.getAuthority()==null?"":u.getAuthority();
+                boolean curDrive=a.contains("docs")||a.contains("drive");
+                if(curDrive==drive) return u;
+            }
+            // exact: any earlier persisted grant of the same kind
+            for(android.content.UriPermission perm:
+                    getContentResolver().getPersistedUriPermissions()){
+                Uri u=perm.getUri();
+                String a=u.getAuthority()==null?"":u.getAuthority();
+                boolean isDrive=a.contains("docs")||a.contains("drive");
+                if(isDrive==drive&&DocumentsContract.isTreeUri(u))
+                    return u;
+            }
+        }catch(Exception ignored){}
+        try{
+            return drive
+                ?DocumentsContract.buildDocumentUri(
+                    "com.google.android.apps.docs.storage","root")
+                :DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Documents");
+        }catch(Exception e){ return null; }
+    }
+    boolean driveAppInstalled(){
+        try{ getPackageManager()
+            .getPackageInfo("com.google.android.apps.docs",0);
+            return true;
+        }catch(Exception e){ return false; }
+    }
     void pickBackupFolder(String type){
         pendingBackupType=type;
         suppressAutoLockOnce=true;
+        if("drive".equals(type)&&!driveAppInstalled())
+            toast(t("ফোনে Google Drive App পাওয়া যায়নি — "
+                    +"Drive App বসিয়ে Sign-in করে আবার চেষ্টা করুন।",
+                "Google Drive app not found on this phone — "
+                    +"install it, sign in, then try again."));
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
             |Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            |Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            |Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        Uri initial=backupPickerInitialUri(type);
+        if(initial!=null)
+            i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,initial);
         try{ startActivityForResult(i,101); }
         catch(Exception e){ toast(t("Folder বাছাই খোলা যায়নি",
             "Could not open folder picker")); }
@@ -4500,13 +4559,25 @@ public class MainActivity extends Activity {
                 .putString("backup_location_type",actualType)
                 .apply();
             Prefs.scheduleBackup(this); // daily 9:00 pm Asia/Dhaka
+            final boolean mismatch=
+                !pendingBackupType.equals(actualType);
             new Thread(()->{
                 boolean ok=writeBackupToFolder();
                 ui.post(()->{ rebuild();
-                    toast(ok?t("Folder বাছাই হয়েছে, Backup-ও হয়েছে ✅",
+                    String msg=ok?t("Folder বাছাই হয়েছে, Backup-ও হয়েছে ✅",
                                "Folder chosen and backed up ✅")
                             :t("Folder বাছাই হয়েছে — Refresh Backup চাপুন।",
-                               "Folder chosen — tap Refresh Backup.")); });
+                               "Folder chosen — tap Refresh Backup.");
+                    if(mismatch) msg+=t(
+                        " (খেয়াল করুন: বাছাই করা Folderটি "
+                        +("drive".equals(actualType)
+                            ?"Google Drive-এর":"File Manager-এর")
+                        +" — উপরে সেভাবেই দেখানো হচ্ছে।)",
+                        " (Note: the folder picked is in "
+                        +("drive".equals(actualType)
+                            ?"Google Drive":"File Manager")
+                        +" — shown that way above.)");
+                    toast(msg); });
             },"backup-folder").start();
         }else if(req==102){ // restore from a picked file
             new Thread(()->{

@@ -4,12 +4,24 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 2.2 (versionCode 13)
+- **Version:** 2.3 (versionCode 14)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v2.3 Backup Folder ঠিক:** আগে **Google Drive** চাপলেও
+  Folder বাছাই File Manager-এই খুলত (দুটি অপশনই একই
+  Picker, শুরুর জায়গা বলা ছিল না)। এখন **Google Drive**
+  চাপলে বাছাই সরাসরি Google Drive-এ খোলে (আগে Drive
+  Folder বাছাই থাকলে ঠিক সেখানেই), **File Manager**
+  চাপলে ফোনের Documents Folder-এ খোলে। Drive App না
+  থাকলে সতর্কবার্তা, আর বাছাই করা Folder অন্য জায়গার
+  হলে তা জানিয়ে দেওয়া হয়। Backup System আগের মতোই:
+  দুটি অপশন, রাত ৯টায় Auto, Change/Refresh/Restore,
+  শেষ সময়, Notification নেই, Corruption Guard,
+  Permission সতর্কবার্তা
 
 - **v2.2 Backup System:** Settings-এ দুটি অপশন — **File Manager**
   অথবা **Google Drive** Folder (System Folder Picker/SAF দিয়ে,
