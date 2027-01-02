@@ -4,12 +4,30 @@
 Instagram, TikTok ও Other Platform-এর Channel/Account-এর Follower Count
 Track করার Android App।
 
-- **Version:** 2.4 (versionCode 15)
+- **Version:** 2.5 (versionCode 16)
 - **Package:** `com.mashrafe.socialtracker`
 - **Design:** Emerald + Gold, Dark / Mid / Light Theme, বাংলা / English
 - **Tech:** Pure Java, no Gradle, SQLite, minSdk 26, targetSdk 34
 
 ## Features
+
+- **v2.5 Backup একটাই File:** Backup Folder-এ এখন **একটাই**
+  Backup File (`MySocialTracker-backup.json`) থাকে। Manual
+  **Refresh Backup**, Data বদলালে Auto Backup আর প্রতিদিন
+  **রাত ৯টার (Asia/Dhaka)** Auto Backup — প্রতিবার ওই একই
+  File-এই Overwrite লেখা হয়; নতুন Timestamp File বা আলাদা
+  `-prev` File তৈরি হয় না, কিছু Delete-ও হয় না, তাই Google
+  Drive-এ বারবার নতুন File Upload-এর Notification আসার কথা
+  নয়। সুরক্ষা: ওই একই File-এর ভেতরে **দুই Slot** — নতুন
+  Backup এক Slot-এ, আগের ভালো Backup অন্য Slot-এ, দুটোতেই
+  SHA-256 Checksum। লেখার আগে নতুন Data যাচাই, লেখার পর
+  Read-back যাচাই; Fail হলে আগের File-এর লেখা ফিরিয়ে দেওয়া
+  হয়, আর আগের ভালো Backup App-এর ভেতরেও সুরক্ষিত থাকে বলে
+  Restore করা যায়। পুরোনো `-prev`/Timestamp Backup File
+  থেকেও **Restore** কাজ করে (Migration; পুরোনো File
+  Delete করা হয় না, নতুন করে আর তৈরি হবে না)। Restore
+  (হ্যাঁ/না), Change Folder, Refresh, শেষ Backup-এর সময় আগের
+  মতোই; Backup হলে Notification আসে না
 
 - **v2.4 Developer Info:** আমার অন্য App তালিকা থেকে **My Theme**
   সরানো হয়েছে। বাকি **৮টি** App Serial অনুযায়ী আছে (নিজের App
@@ -119,10 +137,12 @@ Track করার Android App।
 - Account ও মোট Line Graph, Goal Progress, পরের Milestone
   (100, 500, 1K, 5K, 10K…), গড় Growth থেকে Goal-এর আনুমানিক দিন
 - Best Grower, বড় বাড়া/কমা ও পুরনো Count-এর Alert, Search/Filter/Sort
-- **Backup:** File Manager/Google Drive Folder বাছুন — প্রতিদিন
-  রাত ৯টায় (Asia/Dhaka) App বন্ধ থাকলেও Auto Backup, Data বদলালে
-  Backup, Refresh/Restore (হ্যাঁ/না)/Change Folder, শেষ সময় ও
-  সফল/ব্যর্থ অবস্থা, Corruption Guardসহ
+- **Backup:** File Manager/Google Drive Folder বাছুন — Folder-এ
+  একটাই Backup File, প্রতিবার ওই একই File-এ Overwrite (নতুন
+  Timestamp/`-prev` File নয়), ভেতরে দুই Slot + Checksum
+  Corruption Guard, প্রতিদিন রাত ৯টায় (Asia/Dhaka) App বন্ধ
+  থাকলেও Auto Backup, Data বদলালে Backup, Refresh/Restore
+  (হ্যাঁ/না)/Change Folder, শেষ সময় ও সফল/ব্যর্থ অবস্থা
 - GitHub Releases Update: `Mashrafe0274/MySocialTracker`,
   Asset `MySocialTracker.apk`, প্রায় ১৫ মিনিট পরপর Check, প্রতি Version-এ
   একবার Notification, নিচ থেকে "What Is New In This Version" Popup

@@ -58,7 +58,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * My Social Tracker v2.4 — manual + public auto-fetch follower tracking
+ * My Social Tracker v2.5 — manual + public auto-fetch follower tracking
  * for Telegram / X / YouTube / Facebook / Instagram / TikTok / Other.
  * Emerald + gold family (like My Expense / My Step Counter), original
  * layout. Bangla/English, Dark/Mid/Light, every control functional.
@@ -2891,6 +2891,13 @@ public class MainActivity extends Activity {
                 :t("📁 File Manager Folder: ","📁 File Manager folder: "));
             bstat.append(folderName.isEmpty()
                 ?t("(নাম পড়া যায়নি)","(name unavailable)"):folderName);
+            bstat.append(t("\n📄 একটাই Backup File: "
+                +BackupManager.BACKUP_FILE
+                +" — প্রতিবার ওই একই File-এই লেখা হয়, নতুন File "
+                +"তৈরি হয় না।",
+                "\n📄 One backup file: "+BackupManager.BACKUP_FILE
+                +" — every backup overwrites that same file; no new "
+                +"file is created."));
             bstat.append(t("\n🕘 Auto Backup: প্রতিদিন রাত ৯টা "
                 +"(বাংলাদেশ সময়), App বন্ধ থাকলেও — Notification "
                 +"আসবে না।",
@@ -3748,8 +3755,8 @@ public class MainActivity extends Activity {
              t("নাম/Username/Platform দিয়ে খুঁজুন; Personal/Business Filter; Followers/নাম/Growth অনুযায়ী সাজান।",
                "Search by name/username/platform; Personal/Business filter; sort by followers/name/growth.")},
             {"💾",t("Backup ও Restore","Backup & Restore"),
-             t("File Manager বা Google Drive — যেকোনো একটি Folder বাছুন। প্রতিদিন রাত ৯টায় (বাংলাদেশ সময়) App বন্ধ থাকলেও নিজে নিজে Backup হবে (Notification আসবে না), Data বদলালেও হবে। Refresh Backup, Restore (হ্যাঁ/না), Change Folder ও শেষ Backup-এর সময় Settings-এ আছে।",
-               "Choose a File Manager or Google Drive folder. Backup runs by itself daily at 9:00 pm (Bangladesh time) even with the app closed (no notification), and whenever data changes. Refresh, Restore (Yes/No), Change Folder and last-backup time are in Settings.")},
+             t("File Manager বা Google Drive — যেকোনো একটি Folder বাছুন। Folder-এ একটাই Backup File থাকবে; প্রতিবার ওই একই File-এই নতুন Backup লেখা হবে (নতুন File তৈরি হবে না, তাই Drive-এ বারবার Upload Notification আসবে না), ভেতরে আগের ভালো Backup-ও সুরক্ষিত থাকবে। প্রতিদিন রাত ৯টায় (বাংলাদেশ সময়) App বন্ধ থাকলেও নিজে নিজে Backup হবে (Notification আসবে না), Data বদলালেও হবে। Refresh Backup, Restore (হ্যাঁ/না), Change Folder ও শেষ Backup-এর সময় Settings-এ আছে।",
+               "Choose a File Manager or Google Drive folder. The folder holds ONE backup file; every backup overwrites that same file (no new file is created, so Drive does not keep showing upload notifications), and the previous good backup stays protected inside it. Backup runs by itself daily at 9:00 pm (Bangladesh time) even with the app closed (no notification), and whenever data changes. Refresh, Restore (Yes/No), Change Folder and last-backup time are in Settings.")},
             {"⬆️",t("App Update","App Updates"),
              t("GitHub Release থেকে Update Check, What Is New Popup, Download ও Install — সব App-এর ভেতরেই।",
                "GitHub Releases update check, What Is New popup, download and install in-app.")},
@@ -4139,8 +4146,10 @@ public class MainActivity extends Activity {
     // ---------- BACKUP ----------
     // Engine lives in BackupManager (shared with the daily 9:00 pm
     // alarm receiver): SAF folder (File Manager / Google Drive),
-    // corruption guard with -prev copy + read-back verification,
-    // last time + success/failure recorded, never a notification.
+    // ONE backup file overwritten in place (two slots + checksums
+    // inside it, previous good generation kept), read-back
+    // verification, last time + success/failure recorded, never
+    // a notification, no new timestamp file, nothing deleted.
     String buildBackupJson() throws Exception{
         return BackupManager.buildBackupJson(this);
     }
@@ -4261,23 +4270,21 @@ public class MainActivity extends Activity {
             return;
         }
         new Thread(()->{
-            try{
-                Uri file=BackupManager.backupFileUri(this,false);
-                if(file==null){
-                    ui.post(()->{
-                        toast(t("এই Folder-এ Backup পাওয়া যায়নি — "
-                            +"File বেছে Restore করুন।",
-                            "No backup in this folder — pick a file."));
-                        pickRestoreFile();
-                    });
-                    return;
-                }
-                String json=readAll(file);
-                ui.post(()->doImport(json));
-            }catch(Exception e){
-                ui.post(()->toast(t("Backup পড়া যায়নি",
-                    "Could not read the backup")));
+            // The single backup file (active slot, else the other
+            // slot); if missing/corrupt, the newest legacy
+            // "-prev"/timestamp file or the app-private last-good
+            // copy. Null only when nothing valid exists anywhere.
+            String json=BackupManager.readBestBackupJson(this);
+            if(json==null){
+                ui.post(()->{
+                    toast(t("এই Folder-এ Backup পাওয়া যায়নি — "
+                        +"File বেছে Restore করুন।",
+                        "No backup in this folder — pick a file."));
+                    pickRestoreFile();
+                });
+                return;
             }
+            ui.post(()->doImport(json));
         },"backup-restore").start();
     }
     void pickRestoreFile(){
@@ -4296,7 +4303,10 @@ public class MainActivity extends Activity {
         final List<List<Db.Entry>> allEs=new ArrayList<>();
         final JSONObject root;
         try{
-            root=BackupManager.validate(json); // checksum guard
+            // checksum guard; unwraps the single-file two-slot
+            // container and still accepts legacy plain /
+            // "-prev" / timestamp backup files
+            root=BackupManager.validate(json);
             JSONArray arr=root.optJSONArray("accounts");
             if(arr==null) throw new Exception("no accounts");
             java.util.Set<String> seen=new java.util.HashSet<>();
